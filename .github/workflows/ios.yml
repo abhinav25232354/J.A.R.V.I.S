@@ -5,6 +5,11 @@ on:
   push:
     paths:
       - 'lib/**'
+      - 'assets/**'
+      - 'android/**'
+      - 'ios/**'
+      - 'macos/**'
+      - 'web/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.github/workflows/ios.yml'
@@ -25,6 +30,8 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Jarvis uses the microphone for voice prompts." ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string Jarvis converts voice prompts to text." ios/Runner/Info.plist
       - run: flutter pub get
+      - name: Generate app icons from Jarvis logo
+        run: dart run flutter_launcher_icons
       - name: Build unsigned iOS app
         run: flutter build ios --release --no-codesign
       - name: Package unsigned IPA

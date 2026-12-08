@@ -1,6 +1,10 @@
 # J.A.R.V.I.S Flutter
 
+![J.A.R.V.I.S logo](assets/jarvis-icon.png)
+
 A minimal cross-platform voice assistant with a spinning arc reactor, voice commands, selectable voice/text/both replies, dark mode, and secure API-key storage.
+
+Created by Abhinav. Add a provider key in Settings, choose a reply style, then type a prompt or tap the microphone. Tap Stop or say "stop" to interrupt.
 
 ## Setup
 
@@ -9,6 +13,7 @@ Install Flutter, then run:
 ```sh
 flutter create --platforms=android,ios,web,windows,macos,linux --project-name jarvis .
 flutter pub get
+dart run flutter_launcher_icons
 flutter run
 ```
 

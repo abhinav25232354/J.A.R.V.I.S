@@ -20,6 +20,30 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: assets/jarvis-icon.png
+  remove_alpha_ios: true
+  adaptive_icon_background: '#f6f4f1'
+  adaptive_icon_foreground: assets/jarvis-icon-foreground.png
+  web:
+    generate: true
+    image_path: assets/jarvis-icon.png
+    background_color: '#f6f4f1'
+    theme_color: '#101314'
+  windows:
+    generate: true
+    image_path: assets/jarvis-icon.png
+    icon_size: 256
+  macos:
+    generate: true
+    image_path: assets/jarvis-icon.png
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/jarvis-wordmark.png
+    - assets/jarvis-wordmark-dark.png

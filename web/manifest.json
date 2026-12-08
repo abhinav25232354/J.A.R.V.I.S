@@ -3,9 +3,9 @@
     "short_name": "jarvis",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "background_color": "#f6f4f1",
+    "theme_color": "#101314",
+    "description": "J.A.R.V.I.S. A minimal cross-platform voice assistant by Abhinav.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

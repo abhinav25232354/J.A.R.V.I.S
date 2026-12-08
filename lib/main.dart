@@ -223,6 +223,40 @@ class _HomePageState extends State<HomePage>
     modelField.dispose();
   }
 
+  Future<void> _aboutDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => Dialog(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Image.asset(
+                  widget.dark
+                      ? 'assets/jarvis-wordmark-dark.png'
+                      : 'assets/jarvis-wordmark.png',
+                  width: 170,
+                  height: 82,
+                  fit: BoxFit.contain),
+              const Text('Created by Abhinav', style: TextStyle(fontSize: 11)),
+              const SizedBox(height: 16),
+              const Text(
+                'Add an API key in Settings, choose Voice, Text, or Both, then type a prompt or tap the microphone. Tap Stop or say “stop” to interrupt.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 12, height: 1.6),
+              ),
+              const SizedBox(height: 12),
+              TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('DONE')),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<String> _askProvider(String question, String key, AiProvider provider,
       http.Client client) async {
     late Uri uri;
@@ -474,12 +508,13 @@ class _HomePageState extends State<HomePage>
           padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 12),
           child: Column(children: [
             Row(children: [
-              Text('J.A.R.V.I.S',
-                  style: TextStyle(
-                      letterSpacing: 2.5,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: colors.primary)),
+              Image.asset(
+                  widget.dark
+                      ? 'assets/jarvis-wordmark-dark.png'
+                      : 'assets/jarvis-wordmark.png',
+                  width: 108,
+                  height: 44,
+                  fit: BoxFit.contain),
               const Spacer(),
               PopupMenuButton<ReplyMode>(
                 tooltip: 'Reply style',
@@ -495,10 +530,22 @@ class _HomePageState extends State<HomePage>
                     child: Icon(Icons.graphic_eq_rounded,
                         size: 19, color: colors.onSurfaceVariant)),
               ),
-              IconButton(
-                  tooltip: 'Provider and key',
-                  onPressed: _apiKeyDialog,
-                  icon: const Icon(Icons.settings_outlined, size: 19)),
+              PopupMenuButton<String>(
+                tooltip: 'Settings and about',
+                onSelected: (selection) {
+                  if (selection == 'connection') _apiKeyDialog();
+                  if (selection == 'about') _aboutDialog();
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(
+                      value: 'connection', child: Text('API settings')),
+                  PopupMenuItem(value: 'about', child: Text('About')),
+                ],
+                child: const Padding(
+                  padding: EdgeInsets.all(10),
+                  child: Icon(Icons.more_horiz, size: 20),
+                ),
+              ),
               IconButton(
                   tooltip: widget.dark ? 'Light mode' : 'Dark mode',
                   onPressed: () => widget.onTheme(!widget.dark),

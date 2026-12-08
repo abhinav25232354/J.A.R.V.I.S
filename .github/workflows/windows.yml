@@ -5,7 +5,12 @@ on:
   push:
     paths:
       - 'lib/**'
+      - 'assets/**'
       - 'windows/**'
+      - 'android/**'
+      - 'ios/**'
+      - 'macos/**'
+      - 'web/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.github/workflows/windows.yml'
@@ -26,8 +31,10 @@ jobs:
           New-Item -Path $path -Force | Out-Null
           New-ItemProperty -Path $path -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
       - name: Generate Windows project
-        run: flutter create --platforms=windows --project-name jarvis .
+        run: flutter create --platforms=android,ios,web,windows,macos,linux --project-name jarvis .
       - run: flutter pub get
+      - name: Generate app icons from Jarvis logo
+        run: dart run flutter_launcher_icons
       - name: Build Windows release
         run: flutter build windows --release
       - name: Package Windows app
