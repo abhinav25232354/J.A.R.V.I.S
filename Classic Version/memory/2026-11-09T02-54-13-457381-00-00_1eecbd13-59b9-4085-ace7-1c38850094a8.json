@@ -1,0 +1,15 @@
+{
+  "id": "1eecbd13-59b9-4085-ace7-1c38850094a8",
+  "asked_at": "2026-11-09T02:54:13.457381+00:00",
+  "saved_at": "2026-11-09T02:54:40.906989+00:00",
+  "question": "what is RAG in short, don't use punctuations, explain in simple english",
+  "answer": "RAG is a code that stands for something people in the military and some other places call a prisoner of war",
+  "provider": "ollama",
+  "model": "llama3.2:1b",
+  "duration_seconds": 27.449,
+  "speech": {
+    "voice": "en-US-ChristopherNeural",
+    "status": "spoken with en-US-ChristopherNeural via pygame"
+  },
+  "status": "success"
+}

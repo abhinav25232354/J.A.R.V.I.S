@@ -1,0 +1,411 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:edge_tts/edge_tts.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:http/http.dart' as http;
+import 'package:speech_to_text/speech_to_text.dart' as stt;
+
+void main() => runApp(const JarvisApp());
+
+enum ReplyMode { voice, text, both }
+enum AiProvider { openAI, gemini, claude, custom }
+
+extension ProviderName on AiProvider {
+  String get label => switch (this) {
+        AiProvider.openAI => 'OpenAI',
+        AiProvider.gemini => 'Gemini',
+        AiProvider.claude => 'Claude',
+        AiProvider.custom => 'Custom API',
+      };
+}
+
+class JarvisApp extends StatefulWidget {
+  const JarvisApp({super.key});
+  @override
+  State<JarvisApp> createState() => _JarvisAppState();
+}
+
+class _JarvisAppState extends State<JarvisApp> {
+  bool _dark = true;
+
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        themeMode: _dark ? ThemeMode.dark : ThemeMode.light,
+        theme: ThemeData(fontFamily: 'monospace', colorScheme: const ColorScheme.light(
+          primary: Color(0xff52686b), secondary: Color(0xff82989a), surface: Color(0xfff7f8f7),
+        ), useMaterial3: true),
+        darkTheme: ThemeData(fontFamily: 'monospace', colorScheme: const ColorScheme.dark(
+          primary: Color(0xffa8c5c7), secondary: Color(0xff6f9194), surface: Color(0xff101314),
+        ), useMaterial3: true),
+        home: HomePage(dark: _dark, onTheme: (value) => setState(() => _dark = value)),
+      );
+}
+
+class HomePage extends StatefulWidget {
+  const HomePage({super.key, required this.dark, required this.onTheme});
+  final bool dark;
+  final ValueChanged<bool> onTheme;
+
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin {
+  final _storage = FlutterSecureStorage();
+  final _prompt = TextEditingController();
+  final _speech = stt.SpeechToText();
+  final _player = AudioPlayer();
+  final _webTts = FlutterTts();
+  late final _spin = AnimationController(vsync: this, duration: const Duration(seconds: 12))..repeat();
+
+  ReplyMode _mode = ReplyMode.both;
+  AiProvider _provider = AiProvider.openAI;
+  String _customEndpoint = '', _customModel = '';
+  String _reply = '', _status = 'READY';
+  bool _busy = false, _listening = false, _showPrompt = false;
+  int _answerId = 0;
+  http.Client? _requestClient;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+  }
+
+  Future<void> _loadSettings() async {
+    final providerName = await _storage.read(key: 'selected_provider');
+    final matches = AiProvider.values.where((p) => p.name == providerName);
+    final provider = matches.isEmpty ? null : matches.first;
+    final endpoint = await _storage.read(key: 'custom_endpoint') ?? '';
+    final model = await _storage.read(key: 'custom_model') ?? '';
+    if (mounted) setState(() {
+      if (provider != null) _provider = provider;
+      _customEndpoint = endpoint;
+      _customModel = model;
+    });
+  }
+
+  Future<void> _apiKeyDialog() async {
+    var selected = _provider;
+    final keyField = TextEditingController(
+      text: await _storage.read(key: 'api_key_${selected.name}') ?? '',
+    );
+    final endpointField = TextEditingController(text: _customEndpoint);
+    final modelField = TextEditingController(text: _customModel);
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) => Dialog(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 410),
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('CONNECTION', style: TextStyle(fontSize: 10, letterSpacing: 1.5)),
+                const SizedBox(height: 16),
+                InputDecorator(
+                  decoration: const InputDecoration(labelText: 'PROVIDER', isDense: true),
+                  child: DropdownButtonHideUnderline(child: DropdownButton<AiProvider>(
+                    value: selected,
+                    isExpanded: true,
+                    items: AiProvider.values.map((provider) => DropdownMenuItem(value: provider, child: Text(provider.label))).toList(),
+                    onChanged: (provider) async {
+                    if (provider == null) return;
+                    await _storage.write(key: 'api_key_${selected.name}', value: keyField.text.trim());
+                    selected = provider;
+                    keyField.text = await _storage.read(key: 'api_key_${selected.name}') ?? '';
+                    refresh(() {});
+                    },
+                  )),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: keyField,
+                  obscureText: true,
+                  autocorrect: false,
+                  decoration: const InputDecoration(labelText: 'API key', hintText: 'Paste your key', prefixIcon: Icon(Icons.key_rounded)),
+                ),
+                if (selected == AiProvider.custom) ...[
+                  const SizedBox(height: 10),
+                  TextField(controller: endpointField, keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(labelText: 'Chat completions URL', hintText: 'https://.../v1/chat/completions')),
+                  const SizedBox(height: 10),
+                  TextField(controller: modelField, decoration: const InputDecoration(labelText: 'Model ID')),
+                ],
+                const SizedBox(height: 18),
+                Row(children: [
+                  const Spacer(),
+                  TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('CANCEL')),
+                  const SizedBox(width: 8),
+                  FilledButton(onPressed: () async {
+                    await _storage.write(key: 'api_key_${selected.name}', value: keyField.text.trim());
+                    await _storage.write(key: 'selected_provider', value: selected.name);
+                    await _storage.write(key: 'custom_endpoint', value: endpointField.text.trim());
+                    await _storage.write(key: 'custom_model', value: modelField.text.trim());
+                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+                    if (mounted) setState(() {
+                      _provider = selected;
+                      _customEndpoint = endpointField.text.trim();
+                      _customModel = modelField.text.trim();
+                      _status = 'SAVED SECURELY';
+                    });
+                  }, child: const Text('SAVE KEY')),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+    keyField.dispose();
+    endpointField.dispose();
+    modelField.dispose();
+  }
+
+  Future<String> _askProvider(String question, String key, AiProvider provider, http.Client client) async {
+    late Uri uri;
+    late Map<String, String> headers;
+    late Map<String, Object?> body;
+    switch (provider) {
+      case AiProvider.openAI:
+        uri = Uri.parse('https://api.openai.com/v1/chat/completions');
+        headers = {'Authorization': 'Bearer $key', 'Content-Type': 'application/json'};
+        body = {'model': 'gpt-4o-mini', 'messages': [{'role': 'user', 'content': question}]};
+        break;
+      case AiProvider.gemini:
+        uri = Uri.parse('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent');
+        headers = {'x-goog-api-key': key, 'Content-Type': 'application/json'};
+        body = {'contents': [{'parts': [{'text': question}]}]};
+        break;
+      case AiProvider.claude:
+        uri = Uri.parse('https://api.anthropic.com/v1/messages');
+        headers = {'x-api-key': key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json'};
+        body = {'model': 'claude-sonnet-4-6', 'max_tokens': 2048, 'messages': [{'role': 'user', 'content': question}]};
+        break;
+      case AiProvider.custom:
+        uri = Uri.tryParse(_customEndpoint) ?? Uri();
+        if (!uri.hasScheme || uri.host.isEmpty || _customModel.isEmpty) {
+          throw const FormatException('Set a valid custom API URL and model in the API settings.');
+        }
+        headers = {'Authorization': 'Bearer $key', 'Content-Type': 'application/json'};
+        body = {'model': _customModel, 'messages': [{'role': 'user', 'content': question}]};
+        break;
+    }
+
+    final response = await client.post(uri, headers: headers, body: jsonEncode(body))
+        .timeout(const Duration(seconds: 90));
+    final data = jsonDecode(response.body);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      final message = data is Map ? (data['error']?['message'] ?? data['message']) : null;
+      throw Exception(message?.toString() ?? 'API error ${response.statusCode}');
+    }
+    switch (provider) {
+      case AiProvider.openAI:
+      case AiProvider.custom:
+        return (data['choices'][0]['message']['content'] as String).trim();
+      case AiProvider.gemini:
+        return (data['candidates'][0]['content']['parts'] as List)
+            .map((part) => part['text'] ?? '').join().trim();
+      case AiProvider.claude:
+        return (data['content'] as List).where((part) => part['type'] == 'text')
+            .map((part) => part['text'] ?? '').join().trim();
+    }
+    throw StateError('Unsupported AI provider response.');
+  }
+
+  Future<void> _send([String? voicePrompt]) async {
+    final question = (voicePrompt ?? _prompt.text).trim();
+    if (question.isEmpty || _busy) return;
+    final key = await _storage.read(key: 'api_key_${_provider.name}');
+    if (key == null || key.isEmpty) { await _apiKeyDialog(); return; }
+    _prompt.clear();
+    final provider = _provider;
+    final client = http.Client();
+    final answerId = ++_answerId;
+    _requestClient = client;
+    setState(() { _busy = true; _reply = ''; _status = 'THINKING'; });
+    try {
+      final answer = await _askProvider(question, key, provider, client);
+      if (answerId != _answerId) return;
+      if (!mounted) return;
+      setState(() { _reply = answer; _status = 'ONLINE'; });
+      if (_mode != ReplyMode.text) await _speak(answer, answerId);
+    } catch (error) {
+      if (answerId == _answerId && mounted) {
+        setState(() { _reply = error.toString().replaceFirst('Exception: ', ''); _status = 'CONNECTION ISSUE'; });
+      }
+    } finally {
+      client.close();
+      if (identical(_requestClient, client)) _requestClient = null;
+      if (answerId == _answerId && mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _speak(String text, int answerId) async {
+    try {
+      if (kIsWeb) {
+        await _webTts.setLanguage('en-US');
+        if (answerId == _answerId) await _webTts.speak(text);
+      } else {
+        final bytes = await Communicate(text: text, voice: 'en-US-ChristopherNeural').toBytes();
+        if (answerId == _answerId) await _player.play(BytesSource(bytes));
+      }
+    } catch (_) {
+      if (answerId == _answerId && mounted) setState(() => _status = 'VOICE UNAVAILABLE');
+    }
+  }
+
+  Future<void> _interruptAnswer() async {
+    ++_answerId;
+    _requestClient?.close();
+    _requestClient = null;
+    await _player.stop();
+    if (kIsWeb) await _webTts.stop();
+    if (mounted) setState(() { _busy = false; _status = 'INTERRUPTED'; });
+  }
+
+  bool _isStopCommand(String phrase) {
+    final normalized = phrase.toLowerCase().replaceAll(RegExp(r'[^a-z ]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+    return RegExp(r'^(jarvis\s+)?(stop|stop speaking|interrupt|cancel|be quiet|quiet)$').hasMatch(normalized);
+  }
+
+  Future<void> _toggleMic() async {
+    if (_listening) {
+      await _speech.stop();
+      if (mounted) setState(() { _listening = false; _status = 'READY'; });
+      return;
+    }
+    final available = await _speech.initialize(
+      onStatus: (status) { if (status == 'done' && mounted) setState(() => _listening = false); },
+      onError: (_) { if (mounted) setState(() { _listening = false; _status = 'MICROPHONE UNAVAILABLE'; }); },
+    );
+    if (!available) { setState(() => _status = 'MICROPHONE UNAVAILABLE'); return; }
+    setState(() { _listening = true; _status = 'LISTENING'; });
+    await _speech.listen(onResult: (result) {
+      if (!result.finalResult) return;
+      final words = result.recognizedWords;
+      setState(() { _prompt.text = words; _listening = false; });
+      if (_isStopCommand(words)) {
+        _interruptAnswer();
+      } else if (_busy) {
+        _interruptAnswer().then((_) => _send(words));
+      } else {
+        _send(words);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _spin.dispose();
+    _prompt.dispose();
+    _player.dispose();
+    _speech.cancel();
+    _requestClient?.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Scaffold(body: SafeArea(child: LayoutBuilder(builder: (context, viewport) {
+      final horizontal = viewport.maxWidth > 700 ? 32.0 : 18.0;
+      final reactorSize = math.min(310.0, math.min(viewport.maxWidth - horizontal * 2, viewport.maxHeight * .54)).toDouble();
+      return Center(child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(horizontal, 8, horizontal, 12),
+          child: Column(children: [
+            Row(children: [
+              Text('J.A.R.V.I.S', style: TextStyle(letterSpacing: 2.5, fontSize: 12, fontWeight: FontWeight.w600, color: colors.primary)),
+              const Spacer(),
+              PopupMenuButton<ReplyMode>(
+                tooltip: 'Reply style',
+                initialValue: _mode,
+                onSelected: (value) => setState(() => _mode = value),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: ReplyMode.voice, child: Text('VOICE')),
+                  PopupMenuItem(value: ReplyMode.text, child: Text('TEXT')),
+                  PopupMenuItem(value: ReplyMode.both, child: Text('BOTH')),
+                ],
+                child: Padding(padding: const EdgeInsets.all(8), child: Icon(Icons.graphic_eq_rounded, size: 19, color: colors.onSurfaceVariant)),
+              ),
+              IconButton(tooltip: 'Provider and key', onPressed: _apiKeyDialog, icon: const Icon(Icons.settings_outlined, size: 19)),
+              IconButton(tooltip: widget.dark ? 'Light mode' : 'Dark mode', onPressed: () => widget.onTheme(!widget.dark),
+                icon: Icon(widget.dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined, size: 19)),
+            ]),
+            Expanded(child: Center(child: SizedBox(width: reactorSize, height: reactorSize, child: Stack(alignment: Alignment.center, children: [
+              Positioned.fill(child: AnimatedBuilder(animation: _spin, builder: (_, __) => CustomPaint(
+                painter: ReactorPainter(angle: _spin.value * math.pi * 2, color: colors.primary, secondary: colors.secondary),
+              ))),
+              if (_reply.isNotEmpty && _mode != ReplyMode.voice)
+                SizedBox(width: reactorSize * .78, height: reactorSize * .62, child: FittedBox(fit: BoxFit.scaleDown, child: SizedBox(width: reactorSize * .77, child: Text(
+                  _reply, textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14, height: 1.45, color: colors.onSurface),
+                )))),
+            ])))),
+            Align(alignment: Alignment.centerLeft, child: Text(_status, style: TextStyle(letterSpacing: 1.4, fontSize: 9, color: colors.onSurfaceVariant))),
+            if (_showPrompt) Padding(padding: const EdgeInsets.only(top: 8), child: Row(children: [
+              Expanded(child: TextField(
+                controller: _prompt, autofocus: true, maxLines: 1, textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _send(),
+                decoration: InputDecoration(hintText: 'Message...', filled: true, isDense: true,
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12)),
+              )),
+              IconButton(onPressed: _busy ? null : () => _send(), tooltip: 'Send', icon: Icon(_busy ? Icons.hourglass_top : Icons.arrow_upward_rounded)),
+            ])),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              IconButton(tooltip: _showPrompt ? 'Hide prompt' : 'Show prompt', onPressed: () => setState(() => _showPrompt = !_showPrompt),
+                icon: Icon(_showPrompt ? Icons.keyboard_hide_outlined : Icons.edit_outlined, size: 19)),
+              IconButton(tooltip: 'Interrupt answer', onPressed: _interruptAnswer, icon: const Icon(Icons.stop_rounded, size: 19)),
+              const SizedBox(width: 6),
+              IconButton.filledTonal(tooltip: _listening ? 'Stop listening' : 'Voice command', onPressed: _toggleMic,
+                icon: Icon(_listening ? Icons.mic : Icons.mic_none_rounded, size: 19)),
+            ]),
+          ]),
+        ),
+      ));
+    })));
+  }
+}
+
+class ReactorPainter extends CustomPainter {
+  ReactorPainter({required this.angle, required this.color, required this.secondary});
+  final double angle;
+  final Color color, secondary;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.shortestSide * .43;
+    final ring = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..color = color.withValues(alpha: .42);
+    canvas.drawCircle(center, radius, ring);
+    canvas.drawCircle(center, radius * .52, ring..color = secondary.withValues(alpha: .28));
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(angle);
+    final arc = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.2
+      ..strokeCap = StrokeCap.round
+      ..color = color;
+    canvas.drawArc(Rect.fromCircle(center: Offset.zero, radius: radius * .78), 0, math.pi * .68, false, arc);
+    canvas.restore();
+    canvas.drawCircle(center, radius * .075, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant ReactorPainter old) => old.angle != angle || old.color != color || old.secondary != secondary;
+}
