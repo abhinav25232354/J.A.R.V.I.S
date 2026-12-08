@@ -2,13 +2,13 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:edge_tts/edge_tts.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 import 'package:speech_to_text/speech_to_text.dart' as stt;
+import 'src/edge_voice_stub.dart' if (dart.library.io) 'src/edge_voice_native.dart' as edgeVoice;
 
 void main() => runApp(const JarvisApp());
 
@@ -255,7 +255,7 @@ class _HomePageState extends State<HomePage> with SingleTickerProviderStateMixin
         await _webTts.setLanguage('en-US');
         if (answerId == _answerId) await _webTts.speak(text);
       } else {
-        final bytes = await Communicate(text: text, voice: 'en-US-ChristopherNeural').toBytes();
+        final bytes = await edgeVoice.synthesize(text);
         if (answerId == _answerId) await _player.play(BytesSource(bytes));
       }
     } catch (_) {

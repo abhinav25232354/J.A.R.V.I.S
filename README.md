@@ -19,3 +19,7 @@ Native voice replies use Microsoft Edge TTS `en-US-ChristopherNeural`. Web uses 
 ## iOS unsigned IPA
 
 Push to GitHub or run the **Build unsigned iOS IPA** workflow manually under Actions. The workflow builds without code signing, packages `Jarvis-unsigned.ipa`, and uploads it as an artifact. An unsigned IPA needs signing before standard iPhone installation.
+
+## Windows and web builds
+
+The **Build Windows app** workflow packages the Windows release in `Jarvis-Windows.zip`. The **Build web app** workflow uploads the production web files as the `Jarvis-Web` artifact. Both run on pushes that change app code or can be started manually from the Actions tab.
