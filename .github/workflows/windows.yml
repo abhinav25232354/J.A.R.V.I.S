@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - 'lib/**'
+      - 'windows/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.github/workflows/windows.yml'
@@ -18,6 +19,12 @@ jobs:
         with:
           channel: stable
           cache: true
+      - name: Enable Windows Developer Mode for Flutter plugin symlinks
+        shell: pwsh
+        run: |
+          $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          New-Item -Path $path -Force | Out-Null
+          New-ItemProperty -Path $path -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
       - name: Generate Windows project
         run: flutter create --platforms=windows --project-name jarvis .
       - run: flutter pub get
