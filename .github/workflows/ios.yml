@@ -42,11 +42,22 @@ jobs:
       - name: Generate app icons from Jarvis logo
         run: dart run flutter_launcher_icons
       - name: Build unsigned iOS app
-        run: flutter build ios --release --no-codesign
+        run: >-
+          xcodebuild
+          -workspace ios/Runner.xcworkspace
+          -scheme Runner
+          -configuration Release
+          -sdk iphoneos
+          -destination 'generic/platform=iOS'
+          -derivedDataPath build/ios/derived
+          CODE_SIGNING_ALLOWED=NO
+          CODE_SIGNING_REQUIRED=NO
+          CODE_SIGN_IDENTITY=
+          build
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/Jarvis.app
+          cp -R build/ios/derived/Build/Products/Release-iphoneos/Runner.app Payload/Jarvis.app
           /usr/bin/zip -r Jarvis-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
