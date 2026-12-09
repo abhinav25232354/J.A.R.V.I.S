@@ -85,7 +85,7 @@ class _HomePageState extends State<HomePage>
   ReplyMode _mode = ReplyMode.both;
   AiProvider _provider = AiProvider.openAI;
   String _customEndpoint = '', _customModel = '';
-  String _reply = '', _status = 'READY';
+  String _reply = '', _status = 'READY', _errorCode = '';
   bool _busy = false, _listening = false, _showPrompt = false;
   int _answerId = 0;
   http.Client? _requestClient;
@@ -260,6 +260,51 @@ class _HomePageState extends State<HomePage>
     );
   }
 
+  Future<void> _errorCodesDialog() async {
+    const codes = <(String, String)>[
+      ('E-TIMEOUT', 'The request took too long to complete.'),
+      ('E-CONFIG', 'The custom API URL or model settings are invalid.'),
+      ('E-AUTH', 'The API key was rejected or lacks permission.'),
+      ('E-RATE', 'The provider rate limit or usage quota was reached.'),
+      ('E-REQUEST', 'The provider rejected the request format or parameters.'),
+      ('E-SERVICE', 'The provider service encountered an error.'),
+      ('E-NETWORK', 'The app could not reach the API endpoint.'),
+      ('E-UNKNOWN', 'An unexpected error occurred; check app logs for details.'),
+    ];
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Error codes'),
+        content: SingleChildScrollView(
+          child: Table(
+            columnWidths: const {0: IntrinsicColumnWidth(), 1: FlexColumnWidth()},
+            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+            children: [
+              for (final (code, meaning) in codes)
+                TableRow(children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 16, bottom: 12),
+                    child: Text(code,
+                        style: const TextStyle(
+                            fontSize: 10, fontWeight: FontWeight.bold)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Text(meaning, style: const TextStyle(fontSize: 12)),
+                  ),
+                ]),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('DONE')),
+        ],
+      ),
+    );
+  }
+
   Future<String> _askProvider(String question, String key, AiProvider provider,
       http.Client client) async {
     late Uri uri;
@@ -374,6 +419,7 @@ class _HomePageState extends State<HomePage>
     setState(() {
       _busy = true;
       _reply = '';
+      _errorCode = '';
       _status = 'THINKING';
     });
     try {
@@ -382,13 +428,15 @@ class _HomePageState extends State<HomePage>
       if (!mounted) return;
       setState(() {
         _reply = answer;
+        _errorCode = '';
         _status = 'ONLINE';
       });
       if (_mode != ReplyMode.text) await _speak(answer, answerId);
     } catch (error) {
       if (answerId == _answerId && mounted) {
         setState(() {
-          _reply = error.toString().replaceFirst('Exception: ', '');
+          _reply = 'A little hiccup occurred.\nPlease try again.';
+          _errorCode = _diagnosticCode(error);
           _status = 'CONNECTION ISSUE';
         });
       }
@@ -397,6 +445,27 @@ class _HomePageState extends State<HomePage>
       if (identical(_requestClient, client)) _requestClient = null;
       if (answerId == _answerId && mounted) setState(() => _busy = false);
     }
+  }
+
+  String _diagnosticCode(Object error) {
+    final details = error.toString().toLowerCase();
+    if (error is TimeoutException || details.contains('timed out')) {
+      return 'E-TIMEOUT';
+    }
+    if (error is FormatException) return 'E-CONFIG';
+    if (details.contains('api error 401') || details.contains('api error 403')) {
+      return 'E-AUTH';
+    }
+    if (details.contains('api error 429')) return 'E-RATE';
+    if (details.contains('api error 400')) return 'E-REQUEST';
+    if (details.contains('api error 5')) return 'E-SERVICE';
+    if (details.contains('socketexception') ||
+        details.contains('failed host lookup') ||
+        details.contains('network is unreachable')) {
+      return 'E-NETWORK';
+    }
+    if (error is http.ClientException) return 'E-NETWORK';
+    return 'E-UNKNOWN';
   }
 
   Future<void> _speak(String text, int answerId) async {
@@ -581,11 +650,13 @@ class _HomePageState extends State<HomePage>
                 tooltip: 'Settings and about',
                 onSelected: (selection) {
                   if (selection == 'connection') _apiKeyDialog();
+                  if (selection == 'errors') _errorCodesDialog();
                   if (selection == 'about') _aboutDialog();
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(
                       value: 'connection', child: Text('API settings')),
+                  PopupMenuItem(value: 'errors', child: Text('Error codes')),
                   PopupMenuItem(value: 'about', child: Text('About')),
                 ],
                 child: const Padding(
@@ -617,22 +688,6 @@ class _HomePageState extends State<HomePage>
                                             color: colors.primary,
                                             secondary: colors.secondary),
                                       ))),
-                          if (_reply.isNotEmpty && _mode != ReplyMode.voice)
-                            SizedBox(
-                                width: reactorSize * .78,
-                                height: reactorSize * .62,
-                                child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: SizedBox(
-                                        width: reactorSize * .77,
-                                        child: Text(
-                                          _reply,
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                              fontSize: 14,
-                                              height: 1.45,
-                                              color: colors.onSurface),
-                                        )))),
                         ])))),
             Align(
                 alignment: Alignment.centerLeft,
@@ -641,6 +696,77 @@ class _HomePageState extends State<HomePage>
                         letterSpacing: 1.4,
                         fontSize: 9,
                         color: colors.onSurfaceVariant))),
+            if (_busy || (_reply.isNotEmpty && _mode != ReplyMode.voice))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: math.min(150.0, viewport.maxHeight * .24),
+                  child: ShaderMask(
+                    blendMode: BlendMode.dstIn,
+                    shaderCallback: (bounds) => const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Colors.transparent, Colors.white],
+                      stops: [0, 1],
+                    ).createShader(bounds),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _busy
+                            ? SizedBox(
+                                width: 12,
+                                height: 12,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 1.5,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                              )
+                            : SizedBox(
+                                width: double.infinity,
+                                child: _errorCode.isEmpty
+                                    ? Text(
+                                        _reply,
+                                        textAlign: TextAlign.left,
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          height: 1.45,
+                                          color: colors.onSurface,
+                                        ),
+                                      )
+                                    : Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            _reply,
+                                            textAlign: TextAlign.left,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              height: 1.45,
+                                              color: colors.onSurface,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 4),
+                                          Text(
+                                            _errorCode,
+                                            style: TextStyle(
+                                              fontSize: 8,
+                                              letterSpacing: 1,
+                                              color: colors.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                ),
+                            ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             if (_showPrompt)
               Padding(
                   padding: const EdgeInsets.only(top: 8),
