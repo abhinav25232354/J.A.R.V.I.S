@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -87,6 +89,7 @@ class _HomePageState extends State<HomePage>
   bool _busy = false, _listening = false, _showPrompt = false;
   int _answerId = 0;
   http.Client? _requestClient;
+  Timer? _statusTimer;
 
   @override
   void initState() {
@@ -271,6 +274,7 @@ class _HomePageState extends State<HomePage>
         };
         body = {
           'model': 'gpt-4o-mini',
+          'max_tokens': 256,
           'messages': [
             {'role': 'user', 'content': question}
           ]
@@ -281,6 +285,7 @@ class _HomePageState extends State<HomePage>
             'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent');
         headers = {'x-goog-api-key': key, 'Content-Type': 'application/json'};
         body = {
+          'generationConfig': {'maxOutputTokens': 256},
           'contents': [
             {
               'parts': [
@@ -299,7 +304,7 @@ class _HomePageState extends State<HomePage>
         };
         body = {
           'model': 'claude-sonnet-4-6',
-          'max_tokens': 2048,
+          'max_tokens': 256,
           'messages': [
             {'role': 'user', 'content': question}
           ]
@@ -317,6 +322,7 @@ class _HomePageState extends State<HomePage>
         };
         body = {
           'model': _customModel,
+          'max_tokens': 256,
           'messages': [
             {'role': 'user', 'content': question}
           ]
@@ -395,8 +401,26 @@ class _HomePageState extends State<HomePage>
 
   Future<void> _speak(String text, int answerId) async {
     try {
-      if (kIsWeb) {
+      if (kIsWeb ||
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.macOS) {
         await _webTts.setLanguage('en-US');
+        if (!kIsWeb) {
+          final voices = await _webTts.getVoices;
+          if (voices is List) {
+            dynamic usVoice;
+            for (final voice in voices) {
+              if ((voice['locale'] ?? '').toString().toLowerCase() ==
+                  'en-us') {
+                usVoice = voice;
+                break;
+              }
+            }
+            if (usVoice != null) {
+              await _webTts.setVoice(Map<String, String>.from(usVoice));
+            }
+          }
+        }
         if (answerId == _answerId) await _webTts.speak(text);
       } else {
         final bytes = await edge_voice.synthesize(text);
@@ -410,15 +434,21 @@ class _HomePageState extends State<HomePage>
 
   Future<void> _interruptAnswer() async {
     ++_answerId;
+    _statusTimer?.cancel();
     _requestClient?.close();
     _requestClient = null;
     await _player.stop();
-    if (kIsWeb) await _webTts.stop();
+    await _webTts.stop();
     if (mounted)
       setState(() {
         _busy = false;
         _status = 'INTERRUPTED';
       });
+    _statusTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted && _status == 'INTERRUPTED') {
+        setState(() => _status = _listening ? 'LISTENING' : 'READY');
+      }
+    });
   }
 
   bool _isStopCommand(String phrase) {
@@ -444,7 +474,12 @@ class _HomePageState extends State<HomePage>
     }
     final available = await _speech.initialize(
       onStatus: (status) {
-        if (status == 'done' && mounted) setState(() => _listening = false);
+        if (status == 'done' && mounted) {
+          setState(() {
+            _listening = false;
+            if (_status == 'LISTENING') _status = 'READY';
+          });
+        }
       },
       onError: (_) {
         if (mounted)
@@ -460,28 +495,40 @@ class _HomePageState extends State<HomePage>
     }
     setState(() {
       _listening = true;
+      _showPrompt = true;
       _status = 'LISTENING';
     });
     await _speech.listen(onResult: (result) {
-      if (!result.finalResult) return;
+      if (!_listening) return;
       final words = result.recognizedWords;
-      setState(() {
-        _prompt.text = words;
-        _listening = false;
-      });
+      if (words.trim().isEmpty) return;
+      if (mounted) setState(() => _prompt.text = words);
       if (_isStopCommand(words)) {
+        if (mounted) setState(() => _listening = false);
+        _speech.stop();
         _interruptAnswer();
-      } else if (_busy) {
+        return;
+      }
+      if (!result.finalResult) return;
+      if (mounted) setState(() => _listening = false);
+      if (_busy) {
         _interruptAnswer().then((_) => _send(words));
       } else {
         _send(words);
       }
-    });
+    }, localeId: 'en_US', listenOptions: stt.SpeechListenOptions(
+      partialResults: true,
+      cancelOnError: false,
+      listenMode: stt.ListenMode.dictation,
+      pauseFor: const Duration(seconds: 4),
+      listenFor: const Duration(minutes: 2),
+    ));
   }
 
   @override
   void dispose() {
     _spin.dispose();
+    _statusTimer?.cancel();
     _prompt.dispose();
     _player.dispose();
     _speech.cancel();

@@ -26,6 +26,10 @@
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Jarvis uses the microphone to turn your voice into a prompt.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Jarvis uses speech recognition to transcribe your voice in real time.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>
