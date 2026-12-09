@@ -18,7 +18,7 @@ jobs:
   build:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -27,8 +27,17 @@ jobs:
         run: flutter create --platforms=ios,android,web,windows,macos,linux --project-name jarvis .
       - name: Add microphone permission descriptions
         run: |
-          /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Jarvis uses the microphone for voice prompts." ios/Runner/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string Jarvis converts voice prompts to text." ios/Runner/Info.plist
+          plist=ios/Runner/Info.plist
+          if /usr/libexec/PlistBuddy -c "Print :NSMicrophoneUsageDescription" "$plist" >/dev/null 2>&1; then
+            /usr/libexec/PlistBuddy -c "Set :NSMicrophoneUsageDescription Jarvis uses the microphone for voice prompts." "$plist"
+          else
+            /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string Jarvis uses the microphone for voice prompts." "$plist"
+          fi
+          if /usr/libexec/PlistBuddy -c "Print :NSSpeechRecognitionUsageDescription" "$plist" >/dev/null 2>&1; then
+            /usr/libexec/PlistBuddy -c "Set :NSSpeechRecognitionUsageDescription Jarvis converts voice prompts to text." "$plist"
+          else
+            /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string Jarvis converts voice prompts to text." "$plist"
+          fi
       - run: flutter pub get
       - name: Generate app icons from Jarvis logo
         run: dart run flutter_launcher_icons
