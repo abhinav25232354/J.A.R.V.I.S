@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart'
@@ -16,6 +17,8 @@ import 'src/edge_voice_stub.dart'
 void main() => runApp(const JarvisApp());
 
 enum ReplyMode { voice, text, both }
+
+enum UiSound { wake, sent, received }
 
 enum AiProvider { openAI, gemini, claude, custom }
 
@@ -75,11 +78,12 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final _storage = FlutterSecureStorage();
   final _prompt = TextEditingController();
   final _speech = stt.SpeechToText();
   final _player = AudioPlayer();
+  final _soundPlayer = AudioPlayer();
   final _webTts = FlutterTts();
   late final _spin =
       AnimationController(vsync: this, duration: const Duration(seconds: 12))
@@ -90,14 +94,25 @@ class _HomePageState extends State<HomePage>
   String _customEndpoint = '', _customModel = '';
   Map<String, String>? _selectedVoice;
   String _reply = '', _status = 'READY', _errorCode = '';
-  bool _busy = false, _listening = false, _showPrompt = false;
+  bool _busy = false,
+      _listening = false,
+      _wakeListening = false,
+      _wakeStarting = false,
+      _wakeWordEnabled = false,
+      _voiceMuted = false,
+      _showPrompt = false;
+  double _speechSpeed = 1.10;
   int _answerId = 0;
   http.Client? _requestClient;
-  Timer? _statusTimer, _voicePauseTimer;
+  Timer? _statusTimer, _voicePauseTimer, _wakeRestartTimer;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _player.onPlayerComplete.listen((_) => _queueWakeRestart());
+    _webTts.setCompletionHandler(_queueWakeRestart);
+    _webTts.awaitSpeakCompletion(true);
     _loadSettings();
   }
 
@@ -108,6 +123,11 @@ class _HomePageState extends State<HomePage>
     final endpoint = await _storage.read(key: 'custom_endpoint') ?? '';
     final model = await _storage.read(key: 'custom_model') ?? '';
     final savedVoice = await _storage.read(key: 'tts_voice');
+    final savedSpeed =
+        double.tryParse(await _storage.read(key: 'speech_speed') ?? '') ?? 1.10;
+    final wakeEnabled =
+        (await _storage.read(key: 'wake_word_enabled')) == 'true';
+    final voiceMuted = (await _storage.read(key: 'voice_muted')) == 'true';
     Map<String, String>? selectedVoice;
     if (savedVoice != null) {
       try {
@@ -122,7 +142,184 @@ class _HomePageState extends State<HomePage>
         _customEndpoint = endpoint;
         _customModel = model;
         _selectedVoice = selectedVoice;
+        _speechSpeed = _quantizedSpeechSpeed(savedSpeed);
+        _wakeWordEnabled = wakeEnabled;
+        _voiceMuted = voiceMuted;
       });
+    if (wakeEnabled) _startWakeListener();
+  }
+
+  double _quantizedSpeechSpeed(double speed) =>
+      (1.05 + ((speed - 1.05) / .05).round() * .05)
+          .clamp(1.05, 1.50)
+          .toDouble();
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      if (_wakeWordEnabled) _startWakeListener();
+    } else if (_wakeListening) {
+      _wakeRestartTimer?.cancel();
+      _wakeListening = false;
+      _speech.stop();
+    }
+  }
+
+  Uint8List _makeUiSound(UiSound sound) {
+    final notes = switch (sound) {
+      UiSound.wake => [720.0, 1080.0, 1580.0],
+      UiSound.sent => [920.0, 1420.0],
+      UiSound.received => [1480.0, 1120.0, 1680.0],
+    };
+    const sampleRate = 22050;
+    const noteSamples = 900;
+    const gapSamples = 300;
+    final sampleCount =
+        notes.length * noteSamples + (notes.length - 1) * gapSamples;
+    final bytes = ByteData(44 + sampleCount * 2);
+    void writeAscii(int offset, String value) {
+      bytes.buffer
+          .asUint8List()
+          .setRange(offset, offset + value.length, value.codeUnits);
+    }
+
+    writeAscii(0, 'RIFF');
+    bytes.setUint32(4, 36 + sampleCount * 2, Endian.little);
+    writeAscii(8, 'WAVE');
+    writeAscii(12, 'fmt ');
+    bytes.setUint32(16, 16, Endian.little);
+    bytes.setUint16(20, 1, Endian.little);
+    bytes.setUint16(22, 1, Endian.little);
+    bytes.setUint32(24, sampleRate, Endian.little);
+    bytes.setUint32(28, sampleRate * 2, Endian.little);
+    bytes.setUint16(32, 2, Endian.little);
+    bytes.setUint16(34, 16, Endian.little);
+    writeAscii(36, 'data');
+    bytes.setUint32(40, sampleCount * 2, Endian.little);
+
+    var outputSample = 0;
+    for (var noteIndex = 0; noteIndex < notes.length; noteIndex++) {
+      final frequency = notes[noteIndex];
+      for (var i = 0; i < noteSamples; i++) {
+        final progress = i / noteSamples;
+        final envelope =
+            math.min(1.0, math.min(i / 100, (noteSamples - i) / 180));
+        final chirp = frequency * (1 + .12 * progress);
+        final phase = 2 * math.pi * chirp * i / sampleRate;
+        final sample = (math.sin(phase) * .72 + math.sin(phase * 2) * .18) *
+            envelope *
+            .42;
+        bytes.setInt16(
+            44 + outputSample * 2, (sample * 32767).round(), Endian.little);
+        outputSample++;
+      }
+      if (noteIndex != notes.length - 1) outputSample += gapSamples;
+    }
+    return bytes.buffer.asUint8List();
+  }
+
+  Future<void> _playUiSound(UiSound sound) async {
+    try {
+      await _soundPlayer.play(BytesSource(_makeUiSound(sound)), volume: .35);
+    } catch (_) {
+      // UI tones are optional and should never interrupt the assistant.
+    }
+  }
+
+  Future<void> _voiceControlsDialog() async {
+    var voiceMuted = _voiceMuted;
+    var wakeEnabled = _wakeWordEnabled;
+    var speed = _speechSpeed;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) => AlertDialog(
+          title: const Text('Voice controls'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Voice replies'),
+                subtitle: const Text('Mute or play spoken answers'),
+                value: !voiceMuted,
+                onChanged: (enabled) => refresh(() => voiceMuted = !enabled),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Jarvis wake word'),
+                subtitle: const Text('Listen while the app is open'),
+                value: wakeEnabled,
+                onChanged: (enabled) => refresh(() => wakeEnabled = enabled),
+              ),
+              const SizedBox(height: 14),
+              Row(children: [
+                const Expanded(child: Text('Speech speed')),
+                Text('${speed.toStringAsFixed(2)}×',
+                    style: const TextStyle(fontSize: 12)),
+              ]),
+              Slider(
+                value: speed,
+                min: 1.05,
+                max: 1.50,
+                divisions: 9,
+                label: '${speed.toStringAsFixed(2)}×',
+                onChanged: (value) =>
+                    refresh(() => speed = _quantizedSpeechSpeed(value)),
+              ),
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Steps of 0.05×', style: TextStyle(fontSize: 10)),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('CANCEL'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                await _storage.write(
+                    key: 'voice_muted', value: voiceMuted.toString());
+                await _storage.write(
+                    key: 'wake_word_enabled', value: wakeEnabled.toString());
+                await _storage.write(
+                    key: 'speech_speed', value: speed.toStringAsFixed(2));
+                if (!dialogContext.mounted) return;
+                Navigator.pop(dialogContext);
+                if (!mounted) return;
+                final shouldStopSpeech = !_voiceMuted && voiceMuted;
+                setState(() {
+                  _voiceMuted = voiceMuted;
+                  _wakeWordEnabled = wakeEnabled;
+                  _speechSpeed = speed;
+                });
+                if (shouldStopSpeech) {
+                  await _webTts.stop();
+                  await _player.stop();
+                }
+                if (wakeEnabled) {
+                  _startWakeListener();
+                } else {
+                  _wakeRestartTimer?.cancel();
+                  if (_wakeListening) {
+                    _wakeListening = false;
+                    await _speech.stop();
+                    if (mounted &&
+                        (_status == 'SAY JARVIS' ||
+                            _status == 'HOTWORD PAUSED')) {
+                      setState(() => _status = 'READY');
+                    }
+                  }
+                }
+              },
+              child: const Text('SAVE'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Map<String, String>? _normalizeVoice(dynamic voice) {
@@ -558,6 +755,10 @@ class _HomePageState extends State<HomePage>
       await _apiKeyDialog();
       return;
     }
+    if (_wakeListening) {
+      _wakeListening = false;
+      await _speech.stop();
+    }
     _prompt.clear();
     final provider = _provider;
     final client = http.Client();
@@ -569,6 +770,7 @@ class _HomePageState extends State<HomePage>
       _errorCode = '';
       _status = 'THINKING';
     });
+    unawaited(_playUiSound(UiSound.sent));
     try {
       final answer = await _askProvider(question, key, provider, client);
       if (answerId != _answerId) return;
@@ -578,7 +780,10 @@ class _HomePageState extends State<HomePage>
         _errorCode = '';
         _status = 'ONLINE';
       });
-      if (_mode != ReplyMode.text) await _speak(answer, answerId);
+      unawaited(_playUiSound(UiSound.received));
+      if (_mode != ReplyMode.text && !_voiceMuted) {
+        await _speak(answer, answerId);
+      }
     } catch (error) {
       if (answerId == _answerId && mounted) {
         setState(() {
@@ -590,7 +795,18 @@ class _HomePageState extends State<HomePage>
     } finally {
       client.close();
       if (identical(_requestClient, client)) _requestClient = null;
-      if (answerId == _answerId && mounted) setState(() => _busy = false);
+      if (answerId == _answerId && mounted) {
+        setState(() => _busy = false);
+        if (_voiceMuted ||
+            _mode == ReplyMode.text ||
+            _errorCode.isNotEmpty ||
+            _status == 'VOICE UNAVAILABLE' ||
+            kIsWeb ||
+            defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.macOS) {
+          _queueWakeRestart();
+        }
+      }
     }
   }
 
@@ -623,17 +839,19 @@ class _HomePageState extends State<HomePage>
           defaultTargetPlatform == TargetPlatform.macOS) {
         final voice = _selectedVoice;
         await _webTts.setLanguage(voice?['locale'] ?? 'en-US');
+        await _webTts.setSpeechRate(kIsWeb ? _speechSpeed : _speechSpeed / 2);
         if (voice != null) {
           await _webTts.setVoice(voice);
         }
         if (answerId == _answerId) await _webTts.speak(text);
       } else {
-        final bytes = await edge_voice.synthesize(text);
+        final bytes = await edge_voice.synthesize(text, speed: _speechSpeed);
         if (answerId == _answerId) await _player.play(BytesSource(bytes));
       }
     } catch (_) {
       if (answerId == _answerId && mounted)
         setState(() => _status = 'VOICE UNAVAILABLE');
+      _queueWakeRestart();
     }
   }
 
@@ -652,6 +870,7 @@ class _HomePageState extends State<HomePage>
     _statusTimer = Timer(const Duration(seconds: 3), () {
       if (mounted && _status == 'INTERRUPTED') {
         setState(() => _status = _listening ? 'LISTENING' : 'READY');
+        _queueWakeRestart();
       }
     });
   }
@@ -668,49 +887,221 @@ class _HomePageState extends State<HomePage>
   }
 
   void _sendRecognizedWords(String words) {
-    if (_busy) {
-      _interruptAnswer().then((_) => _send(words));
-    } else {
-      _send(words);
-    }
+    () async {
+      if (_busy) await _interruptAnswer();
+      await _send(words);
+    }();
   }
 
-  Future<void> _toggleMic() async {
+  Future<bool> _initializeSpeech() => _speech.initialize(
+        onStatus: _onSpeechStatus,
+        onError: _onSpeechError,
+      );
+
+  void _onSpeechStatus(String status) {
+    if (status != 'done' || !mounted) return;
+    if (_wakeListening) {
+      _wakeRestartTimer?.cancel();
+      _wakeRestartTimer = Timer(const Duration(milliseconds: 700), () {
+        if (!mounted || !_wakeListening) return;
+        setState(() {
+          _wakeListening = false;
+          if (_wakeWordEnabled) _status = 'HOTWORD PAUSED';
+        });
+        _startWakeListener();
+      });
+      return;
+    }
     if (_listening) {
       _voicePauseTimer?.cancel();
       final words = _prompt.text.trim();
-      if (mounted) {
-        setState(() {
-          _listening = false;
-          _status = 'READY';
-        });
+      setState(() {
+        _listening = false;
+        if (_status == 'LISTENING') _status = 'READY';
+      });
+      if (words.isNotEmpty) {
+        _sendRecognizedWords(words);
+      } else {
+        _queueWakeRestart();
       }
-      await _speech.stop();
-      if (words.isNotEmpty) _sendRecognizedWords(words);
+    }
+  }
+
+  void _onSpeechError(dynamic _) {
+    _voicePauseTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _listening = false;
+      _wakeListening = false;
+      _status = 'MICROPHONE UNAVAILABLE';
+    });
+  }
+
+  void _queueWakeRestart() {
+    _wakeRestartTimer?.cancel();
+    if (!_wakeWordEnabled ||
+        _wakeListening ||
+        _busy ||
+        !mounted ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       return;
     }
-    FocusManager.instance.primaryFocus?.unfocus();
-    final available = await _speech.initialize(
-      onStatus: (status) {
-        if (status == 'done' && mounted && _listening) {
-          _voicePauseTimer?.cancel();
-          final words = _prompt.text.trim();
-          setState(() {
-            _listening = false;
-            if (_status == 'LISTENING') _status = 'READY';
-          });
-          if (words.isNotEmpty) _sendRecognizedWords(words);
+    _wakeRestartTimer = Timer(const Duration(milliseconds: 700), () {
+      if (mounted && _wakeWordEnabled && !_busy && !_listening) {
+        _startWakeListener();
+      }
+    });
+  }
+
+  Future<void> _startWakeListener() async {
+    if (!_wakeWordEnabled ||
+        _wakeListening ||
+        _wakeStarting ||
+        _listening ||
+        _busy ||
+        !mounted ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _wakeStarting = true;
+    try {
+      final available = await _initializeSpeech();
+      if (!available || !mounted || !_wakeWordEnabled || _busy || _listening) {
+        if (!available && mounted) {
+          setState(() => _status = 'MICROPHONE UNAVAILABLE');
         }
-      },
-      onError: (_) {
-        _voicePauseTimer?.cancel();
-        if (mounted)
-          setState(() {
-            _listening = false;
-            _status = 'MICROPHONE UNAVAILABLE';
-          });
-      },
+        return;
+      }
+      _wakeRestartTimer?.cancel();
+      setState(() {
+        _wakeListening = true;
+        _status = 'SAY JARVIS';
+      });
+      await _speech.listen(
+        onResult: _handleSpeechResult,
+        localeId: 'en_US',
+        listenOptions: stt.SpeechListenOptions(
+          partialResults: true,
+          cancelOnError: false,
+          listenMode: stt.ListenMode.confirmation,
+          pauseFor: const Duration(seconds: 4),
+          listenFor: const Duration(minutes: 2),
+        ),
+      );
+    } catch (_) {
+      if (mounted) setState(() => _status = 'MICROPHONE UNAVAILABLE');
+    } finally {
+      _wakeStarting = false;
+    }
+  }
+
+  Future<void> _handleSpeechResult(dynamic result) async {
+    final words = result.recognizedWords.trim();
+    if (words.isEmpty) return;
+    if (_wakeListening) {
+      if (!result.finalResult) return;
+      _wakeRestartTimer?.cancel();
+      final wakeMatch =
+          RegExp(r'\bjarvis\b', caseSensitive: false).firstMatch(words);
+      _wakeListening = false;
+      await _speech.stop();
+      if (wakeMatch == null) {
+        setState(() => _status = 'READY');
+        _queueWakeRestart();
+        return;
+      }
+      unawaited(_playUiSound(UiSound.wake));
+      final command = words.substring(wakeMatch.end).trim();
+      if (command.isNotEmpty) {
+        setState(() {
+          _status = 'READY';
+          _showPrompt = true;
+          _prompt.text = command;
+        });
+        _sendRecognizedWords(command);
+      } else {
+        setState(() {
+          _listening = true;
+          _showPrompt = true;
+          _prompt.clear();
+          _status = 'LISTENING';
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+        if (mounted && _listening) await _listenForCommand();
+      }
+      return;
+    }
+    if (!_listening) return;
+    setState(() => _prompt.text = words);
+    if (_isStopCommand(words)) {
+      _voicePauseTimer?.cancel();
+      setState(() => _listening = false);
+      _speech.stop();
+      _interruptAnswer();
+      _queueWakeRestart();
+      return;
+    }
+    if (result.finalResult) {
+      _voicePauseTimer?.cancel();
+      setState(() => _listening = false);
+      _sendRecognizedWords(words);
+      return;
+    }
+    _voicePauseTimer?.cancel();
+    _voicePauseTimer = Timer(const Duration(seconds: 2), () {
+      if (!mounted || !_listening) return;
+      final phrase = _prompt.text.trim();
+      setState(() {
+        _listening = false;
+        _status = 'READY';
+      });
+      _speech.stop();
+      if (phrase.isNotEmpty) {
+        _sendRecognizedWords(phrase);
+      } else {
+        _queueWakeRestart();
+      }
+    });
+  }
+
+  Future<void> _listenForCommand() async {
+    if (!mounted || !_listening) return;
+    await _speech.listen(
+      onResult: _handleSpeechResult,
+      localeId: 'en_US',
+      listenOptions: stt.SpeechListenOptions(
+        partialResults: true,
+        cancelOnError: false,
+        listenMode: stt.ListenMode.dictation,
+        pauseFor: const Duration(seconds: 8),
+        listenFor: const Duration(minutes: 2),
+      ),
     );
+  }
+
+  Future<void> _toggleMic() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_listening) {
+      _voicePauseTimer?.cancel();
+      final words = _prompt.text.trim();
+      setState(() {
+        _listening = false;
+        _status = 'READY';
+      });
+      await _speech.stop();
+      if (words.isNotEmpty) {
+        _sendRecognizedWords(words);
+      } else {
+        _queueWakeRestart();
+      }
+      return;
+    }
+    if (_wakeListening) {
+      _wakeListening = false;
+      _wakeRestartTimer?.cancel();
+      await _speech.stop();
+    }
+    final available = await _initializeSpeech();
     if (!available) {
       setState(() => _status = 'MICROPHONE UNAVAILABLE');
       return;
@@ -720,45 +1111,8 @@ class _HomePageState extends State<HomePage>
       _showPrompt = true;
       _status = 'LISTENING';
     });
-    await _speech.listen(
-        onResult: (result) {
-          if (!_listening) return;
-          final words = result.recognizedWords;
-          if (words.trim().isEmpty) return;
-          if (mounted) setState(() => _prompt.text = words);
-          if (_isStopCommand(words)) {
-            _voicePauseTimer?.cancel();
-            if (mounted) setState(() => _listening = false);
-            _speech.stop();
-            _interruptAnswer();
-            return;
-          }
-          if (!result.finalResult) {
-            _voicePauseTimer?.cancel();
-            _voicePauseTimer = Timer(const Duration(seconds: 2), () {
-              if (!mounted || !_listening) return;
-              final phrase = _prompt.text.trim();
-              setState(() {
-                _listening = false;
-                _status = 'READY';
-              });
-              _speech.stop();
-              if (phrase.isNotEmpty) _sendRecognizedWords(phrase);
-            });
-            return;
-          }
-          _voicePauseTimer?.cancel();
-          if (mounted) setState(() => _listening = false);
-          _sendRecognizedWords(words);
-        },
-        localeId: 'en_US',
-        listenOptions: stt.SpeechListenOptions(
-          partialResults: true,
-          cancelOnError: false,
-          listenMode: stt.ListenMode.dictation,
-          pauseFor: const Duration(seconds: 8),
-          listenFor: const Duration(minutes: 2),
-        ));
+    _prompt.clear();
+    await _listenForCommand();
   }
 
   @override
@@ -766,8 +1120,11 @@ class _HomePageState extends State<HomePage>
     _spin.dispose();
     _statusTimer?.cancel();
     _voicePauseTimer?.cancel();
+    _wakeRestartTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _prompt.dispose();
     _player.dispose();
+    _soundPlayer.dispose();
     _speech.cancel();
     _requestClient?.close();
     super.dispose();
@@ -819,6 +1176,7 @@ class _HomePageState extends State<HomePage>
                 onSelected: (selection) {
                   if (selection == 'connection') _apiKeyDialog();
                   if (selection == 'voice') _voiceDialog();
+                  if (selection == 'voice_controls') _voiceControlsDialog();
                   if (selection == 'errors') _errorCodesDialog();
                   if (selection == 'about') _aboutDialog();
                 },
@@ -830,6 +1188,8 @@ class _HomePageState extends State<HomePage>
                       defaultTargetPlatform == TargetPlatform.macOS)
                     const PopupMenuItem(
                         value: 'voice', child: Text('Speech voice')),
+                  const PopupMenuItem(
+                      value: 'voice_controls', child: Text('Voice controls')),
                   const PopupMenuItem(
                       value: 'errors', child: Text('Error codes')),
                   const PopupMenuItem(value: 'about', child: Text('About')),
@@ -871,7 +1231,9 @@ class _HomePageState extends State<HomePage>
                         letterSpacing: 1.4,
                         fontSize: 9,
                         color: colors.onSurfaceVariant))),
-            if (_busy || (_reply.isNotEmpty && _mode != ReplyMode.voice))
+            if (_busy ||
+                (_reply.isNotEmpty &&
+                    (_mode != ReplyMode.voice || _voiceMuted)))
               Padding(
                 padding: const EdgeInsets.only(bottom: 10),
                 child: SizedBox(
@@ -989,9 +1351,16 @@ class _HomePageState extends State<HomePage>
                   icon: const Icon(Icons.stop_rounded, size: 19)),
               const SizedBox(width: 6),
               IconButton.filledTonal(
-                  tooltip: _listening ? 'Stop listening' : 'Voice command',
+                  tooltip: _listening
+                      ? 'Stop listening'
+                      : _wakeListening
+                          ? 'Wake word active · tap to speak'
+                          : 'Voice command',
                   onPressed: _toggleMic,
-                  icon: Icon(_listening ? Icons.mic : Icons.mic_none_rounded,
+                  icon: Icon(
+                      _listening || _wakeListening
+                          ? Icons.mic
+                          : Icons.mic_none_rounded,
                       size: 19)),
             ]),
           ]),
