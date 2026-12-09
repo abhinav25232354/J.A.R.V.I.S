@@ -88,6 +88,7 @@ class _HomePageState extends State<HomePage>
   ReplyMode _mode = ReplyMode.both;
   AiProvider _provider = AiProvider.openAI;
   String _customEndpoint = '', _customModel = '';
+  Map<String, String>? _selectedVoice;
   String _reply = '', _status = 'READY', _errorCode = '';
   bool _busy = false, _listening = false, _showPrompt = false;
   int _answerId = 0;
@@ -106,12 +107,141 @@ class _HomePageState extends State<HomePage>
     final provider = matches.isEmpty ? null : matches.first;
     final endpoint = await _storage.read(key: 'custom_endpoint') ?? '';
     final model = await _storage.read(key: 'custom_model') ?? '';
+    final savedVoice = await _storage.read(key: 'tts_voice');
+    Map<String, String>? selectedVoice;
+    if (savedVoice != null) {
+      try {
+        selectedVoice = Map<String, String>.from(jsonDecode(savedVoice));
+      } catch (_) {
+        await _storage.delete(key: 'tts_voice');
+      }
+    }
     if (mounted)
       setState(() {
         if (provider != null) _provider = provider;
         _customEndpoint = endpoint;
         _customModel = model;
+        _selectedVoice = selectedVoice;
       });
+  }
+
+  Map<String, String>? _normalizeVoice(dynamic voice) {
+    if (voice is! Map) return null;
+    final normalized = <String, String>{};
+    for (final key in ['name', 'locale', 'identifier', 'quality']) {
+      final value = voice[key]?.toString();
+      if (value != null && value.isNotEmpty) normalized[key] = value;
+    }
+    return normalized.isEmpty ? null : normalized;
+  }
+
+  String _voiceKey(Map<String, String> voice) =>
+      voice['identifier'] ?? '${voice['name']}|${voice['locale']}';
+
+  String _voiceLabel(Map<String, String> voice) {
+    final name = voice['name'] ?? voice['identifier'] ?? 'Unnamed voice';
+    final locale = voice['locale'];
+    final quality = voice['quality'];
+    return [name, locale, quality].whereType<String>().join(' · ');
+  }
+
+  Future<void> _voiceDialog() async {
+    List<Map<String, String>> voices = [];
+    String? loadError;
+    try {
+      final available = await _webTts.getVoices;
+      if (available is List) {
+        final unique = <String, Map<String, String>>{};
+        for (final voice in available) {
+          final normalized = _normalizeVoice(voice);
+          if (normalized != null) unique[_voiceKey(normalized)] = normalized;
+        }
+        voices = unique.values.toList()
+          ..sort((a, b) => _voiceLabel(a).compareTo(_voiceLabel(b)));
+      }
+    } catch (_) {
+      loadError = 'Could not read the voices available on this device.';
+    }
+    if (!mounted) return;
+
+    final currentVoice = _selectedVoice;
+    var selectedKey =
+        currentVoice == null ? '__system_default__' : _voiceKey(currentVoice);
+    if (selectedKey != '__system_default__' &&
+        !voices.any((voice) => _voiceKey(voice) == selectedKey)) {
+      selectedKey = '__system_default__';
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, refresh) => AlertDialog(
+          title: const Text('Speech voice'),
+          content: loadError != null
+              ? Text(loadError)
+              : voices.isEmpty
+                  ? const Text('No installed voices were found on this device.')
+                  : DropdownButtonFormField<String>(
+                      initialValue: selectedKey,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'VOICE',
+                        isDense: true,
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: '__system_default__',
+                          child: Text('System default'),
+                        ),
+                        ...voices.map((voice) => DropdownMenuItem(
+                              value: _voiceKey(voice),
+                              child: Text(
+                                _voiceLabel(voice),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            )),
+                      ],
+                      onChanged: (value) {
+                        if (value != null) refresh(() => selectedKey = value);
+                      },
+                    ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('CANCEL'),
+            ),
+            if (loadError == null && voices.isNotEmpty)
+              FilledButton(
+                onPressed: () async {
+                  final voice = selectedKey == '__system_default__'
+                      ? null
+                      : voices
+                          .firstWhere((item) => _voiceKey(item) == selectedKey);
+                  try {
+                    if (voice == null) {
+                      await _storage.delete(key: 'tts_voice');
+                    } else {
+                      await _webTts.setVoice(voice);
+                      await _storage.write(
+                          key: 'tts_voice', value: jsonEncode(voice));
+                    }
+                    if (dialogContext.mounted) Navigator.pop(dialogContext);
+                    if (mounted) setState(() => _selectedVoice = voice);
+                  } catch (_) {
+                    if (dialogContext.mounted) {
+                      ScaffoldMessenger.of(dialogContext).showSnackBar(
+                        const SnackBar(
+                            content: Text('Could not apply that voice.')),
+                      );
+                    }
+                  }
+                },
+                child: const Text('SAVE'),
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _apiKeyDialog() async {
@@ -491,21 +621,10 @@ class _HomePageState extends State<HomePage>
       if (kIsWeb ||
           defaultTargetPlatform == TargetPlatform.iOS ||
           defaultTargetPlatform == TargetPlatform.macOS) {
-        await _webTts.setLanguage('en-US');
-        if (!kIsWeb) {
-          final voices = await _webTts.getVoices;
-          if (voices is List) {
-            dynamic usVoice;
-            for (final voice in voices) {
-              if ((voice['locale'] ?? '').toString().toLowerCase() == 'en-us') {
-                usVoice = voice;
-                break;
-              }
-            }
-            if (usVoice != null) {
-              await _webTts.setVoice(Map<String, String>.from(usVoice));
-            }
-          }
+        final voice = _selectedVoice;
+        await _webTts.setLanguage(voice?['locale'] ?? 'en-US');
+        if (voice != null) {
+          await _webTts.setVoice(voice);
         }
         if (answerId == _answerId) await _webTts.speak(text);
       } else {
@@ -699,14 +818,21 @@ class _HomePageState extends State<HomePage>
                 tooltip: 'Settings and about',
                 onSelected: (selection) {
                   if (selection == 'connection') _apiKeyDialog();
+                  if (selection == 'voice') _voiceDialog();
                   if (selection == 'errors') _errorCodesDialog();
                   if (selection == 'about') _aboutDialog();
                 },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
                       value: 'connection', child: Text('API settings')),
-                  PopupMenuItem(value: 'errors', child: Text('Error codes')),
-                  PopupMenuItem(value: 'about', child: Text('About')),
+                  if (kIsWeb ||
+                      defaultTargetPlatform == TargetPlatform.iOS ||
+                      defaultTargetPlatform == TargetPlatform.macOS)
+                    const PopupMenuItem(
+                        value: 'voice', child: Text('Speech voice')),
+                  const PopupMenuItem(
+                      value: 'errors', child: Text('Error codes')),
+                  const PopupMenuItem(value: 'about', child: Text('About')),
                 ],
                 child: const Padding(
                   padding: EdgeInsets.all(10),
