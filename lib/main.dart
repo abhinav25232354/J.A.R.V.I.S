@@ -19,6 +19,9 @@ enum ReplyMode { voice, text, both }
 
 enum AiProvider { openAI, gemini, claude, custom }
 
+const _jarvisSystemPrompt =
+    'You are Jarvis, an AI assistant in a program developed by Abhinav.';
+
 extension ProviderName on AiProvider {
   String get label => switch (this) {
         AiProvider.openAI => 'OpenAI',
@@ -89,7 +92,7 @@ class _HomePageState extends State<HomePage>
   bool _busy = false, _listening = false, _showPrompt = false;
   int _answerId = 0;
   http.Client? _requestClient;
-  Timer? _statusTimer;
+  Timer? _statusTimer, _voicePauseTimer;
 
   @override
   void initState() {
@@ -325,8 +328,9 @@ class _HomePageState extends State<HomePage>
         };
         body = {
           'model': 'gpt-4o-mini',
-          'max_tokens': 256,
+          'max_tokens': 1200,
           'messages': [
+            {'role': 'system', 'content': _jarvisSystemPrompt},
             {'role': 'user', 'content': question}
           ]
         };
@@ -336,7 +340,12 @@ class _HomePageState extends State<HomePage>
             'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent');
         headers = {'x-goog-api-key': key, 'Content-Type': 'application/json'};
         body = {
-          'generationConfig': {'maxOutputTokens': 256},
+          'generationConfig': {'maxOutputTokens': 1200},
+          'systemInstruction': {
+            'parts': [
+              {'text': _jarvisSystemPrompt}
+            ]
+          },
           'contents': [
             {
               'parts': [
@@ -355,7 +364,8 @@ class _HomePageState extends State<HomePage>
         };
         body = {
           'model': 'claude-sonnet-4-6',
-          'max_tokens': 256,
+          'max_tokens': 1200,
+          'system': _jarvisSystemPrompt,
           'messages': [
             {'role': 'user', 'content': question}
           ]
@@ -373,8 +383,9 @@ class _HomePageState extends State<HomePage>
         };
         body = {
           'model': _customModel,
-          'max_tokens': 256,
+          'max_tokens': 1200,
           'messages': [
+            {'role': 'system', 'content': _jarvisSystemPrompt},
             {'role': 'user', 'content': question}
           ]
         };
@@ -537,26 +548,43 @@ class _HomePageState extends State<HomePage>
         .hasMatch(normalized);
   }
 
+  void _sendRecognizedWords(String words) {
+    if (_busy) {
+      _interruptAnswer().then((_) => _send(words));
+    } else {
+      _send(words);
+    }
+  }
+
   Future<void> _toggleMic() async {
     if (_listening) {
-      await _speech.stop();
-      if (mounted)
+      _voicePauseTimer?.cancel();
+      final words = _prompt.text.trim();
+      if (mounted) {
         setState(() {
           _listening = false;
           _status = 'READY';
         });
+      }
+      await _speech.stop();
+      if (words.isNotEmpty) _sendRecognizedWords(words);
       return;
     }
+    FocusManager.instance.primaryFocus?.unfocus();
     final available = await _speech.initialize(
       onStatus: (status) {
-        if (status == 'done' && mounted) {
+        if (status == 'done' && mounted && _listening) {
+          _voicePauseTimer?.cancel();
+          final words = _prompt.text.trim();
           setState(() {
             _listening = false;
             if (_status == 'LISTENING') _status = 'READY';
           });
+          if (words.isNotEmpty) _sendRecognizedWords(words);
         }
       },
       onError: (_) {
+        _voicePauseTimer?.cancel();
         if (mounted)
           setState(() {
             _listening = false;
@@ -580,25 +608,36 @@ class _HomePageState extends State<HomePage>
           if (words.trim().isEmpty) return;
           if (mounted) setState(() => _prompt.text = words);
           if (_isStopCommand(words)) {
+            _voicePauseTimer?.cancel();
             if (mounted) setState(() => _listening = false);
             _speech.stop();
             _interruptAnswer();
             return;
           }
-          if (!result.finalResult) return;
-          if (mounted) setState(() => _listening = false);
-          if (_busy) {
-            _interruptAnswer().then((_) => _send(words));
-          } else {
-            _send(words);
+          if (!result.finalResult) {
+            _voicePauseTimer?.cancel();
+            _voicePauseTimer = Timer(const Duration(seconds: 2), () {
+              if (!mounted || !_listening) return;
+              final phrase = _prompt.text.trim();
+              setState(() {
+                _listening = false;
+                _status = 'READY';
+              });
+              _speech.stop();
+              if (phrase.isNotEmpty) _sendRecognizedWords(phrase);
+            });
+            return;
           }
+          _voicePauseTimer?.cancel();
+          if (mounted) setState(() => _listening = false);
+          _sendRecognizedWords(words);
         },
         localeId: 'en_US',
         listenOptions: stt.SpeechListenOptions(
           partialResults: true,
           cancelOnError: false,
           listenMode: stt.ListenMode.dictation,
-          pauseFor: const Duration(seconds: 4),
+          pauseFor: const Duration(seconds: 8),
           listenFor: const Duration(minutes: 2),
         ));
   }
@@ -607,6 +646,7 @@ class _HomePageState extends State<HomePage>
   void dispose() {
     _spin.dispose();
     _statusTimer?.cancel();
+    _voicePauseTimer?.cancel();
     _prompt.dispose();
     _player.dispose();
     _speech.cancel();
@@ -710,7 +750,7 @@ class _HomePageState extends State<HomePage>
                 padding: const EdgeInsets.only(bottom: 10),
                 child: SizedBox(
                   width: double.infinity,
-                  height: math.min(150.0, viewport.maxHeight * .24),
+                  height: math.min(220.0, viewport.maxHeight * .3),
                   child: ShaderMask(
                     blendMode: BlendMode.dstIn,
                     shaderCallback: (bounds) => const LinearGradient(
@@ -732,43 +772,46 @@ class _HomePageState extends State<HomePage>
                                   color: colors.onSurfaceVariant,
                                 ),
                               )
-                            : SizedBox(
-                                width: double.infinity,
-                                child: _errorCode.isEmpty
-                                    ? Text(
-                                        _reply,
-                                        textAlign: TextAlign.left,
-                                        style: TextStyle(
-                                          fontSize: 14,
-                                          height: 1.45,
-                                          color: colors.onSurface,
+                            : SingleChildScrollView(
+                                reverse: true,
+                                child: SizedBox(
+                                  width: double.infinity,
+                                  child: _errorCode.isEmpty
+                                      ? Text(
+                                          _reply,
+                                          textAlign: TextAlign.left,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            height: 1.45,
+                                            color: colors.onSurface,
+                                          ),
+                                        )
+                                      : Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              _reply,
+                                              textAlign: TextAlign.left,
+                                              style: TextStyle(
+                                                fontSize: 14,
+                                                height: 1.45,
+                                                color: colors.onSurface,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              _errorCode,
+                                              style: TextStyle(
+                                                fontSize: 8,
+                                                letterSpacing: 1,
+                                                color: colors.onSurfaceVariant,
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      )
-                                    : Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            _reply,
-                                            textAlign: TextAlign.left,
-                                            style: TextStyle(
-                                              fontSize: 14,
-                                              height: 1.45,
-                                              color: colors.onSurface,
-                                            ),
-                                          ),
-                                          const SizedBox(height: 4),
-                                          Text(
-                                            _errorCode,
-                                            style: TextStyle(
-                                              fontSize: 8,
-                                              letterSpacing: 1,
-                                              color: colors.onSurfaceVariant,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                                ),
                               ),
                       ),
                     ),
@@ -782,10 +825,12 @@ class _HomePageState extends State<HomePage>
                     Expanded(
                         child: TextField(
                       controller: _prompt,
-                      autofocus: true,
+                      autofocus: false,
                       maxLines: 1,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _send(),
+                      onTapOutside: (_) =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
                       decoration: InputDecoration(
                           hintText: 'Message...',
                           filled: true,
