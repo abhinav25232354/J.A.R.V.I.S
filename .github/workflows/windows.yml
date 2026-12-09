@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: '3.50.1'
           cache: true
       - name: Enable Windows Developer Mode for Flutter plugin symlinks
         shell: pwsh
@@ -30,8 +30,6 @@ jobs:
           $path = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
           New-Item -Path $path -Force | Out-Null
           New-ItemProperty -Path $path -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
-      - name: Generate Windows project
-        run: flutter create --platforms=android,ios,web,windows,macos,linux --project-name jarvis .
       - run: flutter pub get
       - name: Generate app icons from Jarvis logo
         run: dart run flutter_launcher_icons

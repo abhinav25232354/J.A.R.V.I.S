@@ -269,7 +269,10 @@ class _HomePageState extends State<HomePage>
       ('E-REQUEST', 'The provider rejected the request format or parameters.'),
       ('E-SERVICE', 'The provider service encountered an error.'),
       ('E-NETWORK', 'The app could not reach the API endpoint.'),
-      ('E-UNKNOWN', 'An unexpected error occurred; check app logs for details.'),
+      (
+        'E-UNKNOWN',
+        'An unexpected error occurred; check app logs for details.'
+      ),
     ];
     await showDialog<void>(
       context: context,
@@ -277,7 +280,10 @@ class _HomePageState extends State<HomePage>
         title: const Text('Error codes'),
         content: SingleChildScrollView(
           child: Table(
-            columnWidths: const {0: IntrinsicColumnWidth(), 1: FlexColumnWidth()},
+            columnWidths: const {
+              0: IntrinsicColumnWidth(),
+              1: FlexColumnWidth()
+            },
             defaultVerticalAlignment: TableCellVerticalAlignment.middle,
             children: [
               for (final (code, meaning) in codes)
@@ -453,7 +459,8 @@ class _HomePageState extends State<HomePage>
       return 'E-TIMEOUT';
     }
     if (error is FormatException) return 'E-CONFIG';
-    if (details.contains('api error 401') || details.contains('api error 403')) {
+    if (details.contains('api error 401') ||
+        details.contains('api error 403')) {
       return 'E-AUTH';
     }
     if (details.contains('api error 429')) return 'E-RATE';
@@ -479,8 +486,7 @@ class _HomePageState extends State<HomePage>
           if (voices is List) {
             dynamic usVoice;
             for (final voice in voices) {
-              if ((voice['locale'] ?? '').toString().toLowerCase() ==
-                  'en-us') {
+              if ((voice['locale'] ?? '').toString().toLowerCase() == 'en-us') {
                 usVoice = voice;
                 break;
               }
@@ -567,31 +573,34 @@ class _HomePageState extends State<HomePage>
       _showPrompt = true;
       _status = 'LISTENING';
     });
-    await _speech.listen(onResult: (result) {
-      if (!_listening) return;
-      final words = result.recognizedWords;
-      if (words.trim().isEmpty) return;
-      if (mounted) setState(() => _prompt.text = words);
-      if (_isStopCommand(words)) {
-        if (mounted) setState(() => _listening = false);
-        _speech.stop();
-        _interruptAnswer();
-        return;
-      }
-      if (!result.finalResult) return;
-      if (mounted) setState(() => _listening = false);
-      if (_busy) {
-        _interruptAnswer().then((_) => _send(words));
-      } else {
-        _send(words);
-      }
-    }, localeId: 'en_US', listenOptions: stt.SpeechListenOptions(
-      partialResults: true,
-      cancelOnError: false,
-      listenMode: stt.ListenMode.dictation,
-      pauseFor: const Duration(seconds: 4),
-      listenFor: const Duration(minutes: 2),
-    ));
+    await _speech.listen(
+        onResult: (result) {
+          if (!_listening) return;
+          final words = result.recognizedWords;
+          if (words.trim().isEmpty) return;
+          if (mounted) setState(() => _prompt.text = words);
+          if (_isStopCommand(words)) {
+            if (mounted) setState(() => _listening = false);
+            _speech.stop();
+            _interruptAnswer();
+            return;
+          }
+          if (!result.finalResult) return;
+          if (mounted) setState(() => _listening = false);
+          if (_busy) {
+            _interruptAnswer().then((_) => _send(words));
+          } else {
+            _send(words);
+          }
+        },
+        localeId: 'en_US',
+        listenOptions: stt.SpeechListenOptions(
+          partialResults: true,
+          cancelOnError: false,
+          listenMode: stt.ListenMode.dictation,
+          pauseFor: const Duration(seconds: 4),
+          listenFor: const Duration(minutes: 2),
+        ));
   }
 
   @override
@@ -760,8 +769,7 @@ class _HomePageState extends State<HomePage>
                                           ),
                                         ],
                                       ),
-                                ),
-                            ),
+                              ),
                       ),
                     ),
                   ),

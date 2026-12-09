@@ -21,10 +21,8 @@ jobs:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: '3.50.1'
           cache: true
-      - name: Generate native platform projects
-        run: flutter create --platforms=ios,android,web,windows,macos,linux --project-name jarvis .
       - name: Add microphone permission descriptions
         run: |
           plist=ios/Runner/Info.plist
