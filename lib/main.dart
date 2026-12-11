@@ -17,13 +17,14 @@ import 'src/edge_voice_stub.dart'
 void main() => runApp(const JarvisApp());
 
 enum ReplyMode { voice, text, both }
+enum SpeechEngine { normal, elevenLabs }
 
 enum UiSound { wake, sent, received }
 
 enum AiProvider { openAI, gemini, claude, custom }
 
 const _jarvisSystemPrompt =
-    'You are Jarvis, an AI assistant in a program developed by Abhinav.';
+    'You are Jarvis, an AI assistant developed by Abhinav. Keep every answer clear and under 20 words.';
 
 extension ProviderName on AiProvider {
   String get label => switch (this) {
@@ -93,6 +94,7 @@ class _HomePageState extends State<HomePage>
   AiProvider _provider = AiProvider.openAI;
   String _customEndpoint = '', _customModel = '';
   Map<String, String>? _selectedVoice;
+  SpeechEngine _speechEngine = SpeechEngine.normal;
   String _reply = '', _status = 'READY', _errorCode = '';
   bool _busy = false,
       _listening = false,
@@ -123,6 +125,7 @@ class _HomePageState extends State<HomePage>
     final endpoint = await _storage.read(key: 'custom_endpoint') ?? '';
     final model = await _storage.read(key: 'custom_model') ?? '';
     final savedVoice = await _storage.read(key: 'tts_voice');
+    final savedEngine = await _storage.read(key: 'speech_engine');
     final savedSpeed =
         double.tryParse(await _storage.read(key: 'speech_speed') ?? '') ?? 1.10;
     final wakeEnabled =
@@ -142,6 +145,10 @@ class _HomePageState extends State<HomePage>
         _customEndpoint = endpoint;
         _customModel = model;
         _selectedVoice = selectedVoice;
+        _speechEngine = SpeechEngine.values.firstWhere(
+          (engine) => engine.name == savedEngine,
+          orElse: () => SpeechEngine.normal,
+        );
         _speechSpeed = _quantizedSpeechSpeed(savedSpeed);
         _wakeWordEnabled = wakeEnabled;
         _voiceMuted = voiceMuted;
@@ -230,6 +237,9 @@ class _HomePageState extends State<HomePage>
     var voiceMuted = _voiceMuted;
     var wakeEnabled = _wakeWordEnabled;
     var speed = _speechSpeed;
+    var engine = _speechEngine;
+    final elevenKey = TextEditingController(
+        text: await _storage.read(key: 'elevenlabs_api_key') ?? '');
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -245,6 +255,24 @@ class _HomePageState extends State<HomePage>
                 value: !voiceMuted,
                 onChanged: (enabled) => refresh(() => voiceMuted = !enabled),
               ),
+              DropdownButtonFormField<SpeechEngine>(
+                value: engine,
+                decoration: const InputDecoration(labelText: 'Speech engine'),
+                items: const [
+                  DropdownMenuItem(
+                      value: SpeechEngine.normal, child: Text('Normal voice')),
+                  DropdownMenuItem(
+                      value: SpeechEngine.elevenLabs, child: Text('ElevenLabs')),
+                ],
+                onChanged: (value) => refresh(
+                    () => engine = value ?? SpeechEngine.normal),
+              ),
+              if (engine == SpeechEngine.elevenLabs)
+                TextField(
+                  controller: elevenKey,
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'ElevenLabs API key'),
+                ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Jarvis wake word'),
@@ -286,6 +314,11 @@ class _HomePageState extends State<HomePage>
                     key: 'wake_word_enabled', value: wakeEnabled.toString());
                 await _storage.write(
                     key: 'speech_speed', value: speed.toStringAsFixed(2));
+                await _storage.write(key: 'speech_engine', value: engine.name);
+                if (elevenKey.text.trim().isNotEmpty) {
+                  await _storage.write(
+                      key: 'elevenlabs_api_key', value: elevenKey.text.trim());
+                }
                 if (!dialogContext.mounted) return;
                 Navigator.pop(dialogContext);
                 if (!mounted) return;
@@ -294,6 +327,7 @@ class _HomePageState extends State<HomePage>
                   _voiceMuted = voiceMuted;
                   _wakeWordEnabled = wakeEnabled;
                   _speechSpeed = speed;
+                  _speechEngine = engine;
                 });
                 if (shouldStopSpeech) {
                   await _webTts.stop();
@@ -834,6 +868,25 @@ class _HomePageState extends State<HomePage>
 
   Future<void> _speak(String text, int answerId) async {
     try {
+      if (_speechEngine == SpeechEngine.elevenLabs) {
+        final key = await _storage.read(key: 'elevenlabs_api_key');
+        if (key == null || key.isEmpty) {
+          throw StateError('ElevenLabs API key is missing');
+        }
+        final response = await http.post(
+          Uri.parse(
+              'https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM'),
+          headers: {'xi-api-key': key, 'Content-Type': 'application/json'},
+          body: jsonEncode({'model_id': 'eleven_v3', 'text': text}),
+        ).timeout(const Duration(seconds: 60));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw Exception('ElevenLabs API error ${response.statusCode}');
+        }
+        if (answerId == _answerId) {
+          await _player.play(BytesSource(response.bodyBytes));
+        }
+        return;
+      }
       if (kIsWeb ||
           defaultTargetPlatform == TargetPlatform.iOS ||
           defaultTargetPlatform == TargetPlatform.macOS) {

@@ -309,7 +309,10 @@ def answer_question(question: str, on_chunk=None) -> str:
 
     payload = json.dumps({
         "model": configured_model(),
-        "messages": [{"role": "user", "content": question}],
+        "messages": [
+            {"role": "system", "content": "Answer clearly in 20 words maximum."},
+            {"role": "user", "content": question},
+        ],
         "stream": on_chunk is not None,
     }).encode("utf-8")
     delivered_chunks = False
