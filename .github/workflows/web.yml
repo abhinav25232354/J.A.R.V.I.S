@@ -15,6 +15,7 @@ on:
       - 'windows/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
+      - 'analysis_options.yaml'
       - '.github/workflows/web.yml'
 
 jobs:
