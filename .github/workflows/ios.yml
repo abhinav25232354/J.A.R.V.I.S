@@ -16,21 +16,36 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    # Uses the separate Intel Mac pool to bypass Apple Silicon queue congestion.
+    # Once GitHub's ARM64 queue clears up, you can switch this back to macos-15.
+    runs-on: macos-15-intel
     timeout-minutes: 60
     permissions:
       contents: read
     concurrency:
       group: ios-${{ github.ref }}
       cancel-in-progress: true
+
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout repository
+        uses: actions/checkout@v5
         with:
           submodules: false
-      - uses: subosito/flutter-action@v2
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: ios/Pods
+          key: ${{ runner.os }}-pods-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pods-
+
       - name: Add microphone permission descriptions
         run: |
           plist=ios/Runner/Info.plist
@@ -44,14 +59,22 @@ jobs:
           else
             /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string Jarvis converts voice prompts to text." "$plist"
           fi
-      - run: flutter pub get
-      - name: Analyze
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze code
         run: flutter analyze
-      - run: flutter test
+
+      - name: Run tests
+        run: flutter test
+
       - name: Run second-request regression
         run: flutter test test/jarvis_test.dart --plain-name "allows consecutive Ollama requests with the same client factory"
+
       - name: Generate app icons from Jarvis logo
         run: dart run flutter_launcher_icons
+
       - name: Build unsigned iOS app
         shell: bash
         run: |
@@ -61,15 +84,17 @@ jobs:
             echo "Unsigned iOS app bundle is missing or incomplete at $app." >&2
             exit 1
           fi
-
           echo "Unsigned iOS app bundle verified at $app."
+
       - name: Package unsigned IPA
         run: |
           rm -rf Payload Jarvis-unsigned.ipa
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
           /usr/bin/zip -qry Jarvis-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v6
         with:
           name: Jarvis-unsigned-ipa
           path: Jarvis-unsigned.ipa
