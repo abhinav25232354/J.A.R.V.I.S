@@ -2,6 +2,7 @@ name: Build Linux app
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
     paths:
       - 'lib/**'
@@ -15,6 +16,12 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: linux-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
       - name: Install Linux build dependencies
@@ -33,9 +40,11 @@ jobs:
             libgstreamer-plugins-base1.0-dev
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.1'
+          channel: stable
           cache: true
       - run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
       - run: flutter test
       - name: Build Linux release
         run: flutter build linux --release

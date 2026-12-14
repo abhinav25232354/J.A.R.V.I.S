@@ -14,10 +14,9 @@ void main() {
   group('PhraseChunker', () {
     test('splits streaming tokens early at punctuation and flushes tail', () {
       final chunker = PhraseChunker();
-      expect(
-        chunker.add('Hello **there** my friend, '),
-        ['Hello there my friend,'],
-      );
+      expect(chunker.add('Hello **there** my friend, '), [
+        'Hello there my friend,',
+      ]);
       expect(chunker.add('I am '), isEmpty);
       expect(chunker.add('ready to help you today.'), isEmpty);
       expect(chunker.flush(), 'I am ready to help you today.');
@@ -64,58 +63,57 @@ void main() {
         }),
         'World',
       );
-      expect(
-        AiClient.extractTextFromDecoded({'response': 'Fast'}),
-        'Fast',
-      );
-      expect(
-        AiClient.extractTextFromDecoded({'answer': 'Custom'}),
-        'Custom',
-      );
+      expect(AiClient.extractTextFromDecoded({'response': 'Fast'}), 'Fast');
+      expect(AiClient.extractTextFromDecoded({'answer': 'Custom'}), 'Custom');
     });
 
-    test('streams Ollama NDJSON chunks and strips think rejection cleanly',
-        () async {
-      var calls = 0;
-      final client = AiClient(
-        clientFactory: () => MockClient.streaming((request, bodyStream) async {
-          calls++;
-          final reqBody = await bodyStream.bytesToString();
-          final jsonReq = jsonDecode(reqBody) as Map<String, dynamic>;
-          if (jsonReq.containsKey('think')) {
+    test(
+      'streams Ollama NDJSON chunks and strips think rejection cleanly',
+      () async {
+        var calls = 0;
+        final client = AiClient(
+          clientFactory: () => MockClient.streaming((
+            request,
+            bodyStream,
+          ) async {
+            calls++;
+            final reqBody = await bodyStream.bytesToString();
+            final jsonReq = jsonDecode(reqBody) as Map<String, dynamic>;
+            if (jsonReq.containsKey('think')) {
+              return http.StreamedResponse(
+                Stream.value(utf8.encode('{"error":"unknown field think"}')),
+                400,
+              );
+            }
+            final lines = [
+              '{"message":{"content":"Hello "},"done":false}\n',
+              '{"message":{"content":"Abhinav."},"done":true}\n',
+            ];
             return http.StreamedResponse(
-              Stream.value(utf8.encode('{"error":"unknown field think"}')),
-              400,
+              Stream.fromIterable(lines.map(utf8.encode)),
+              200,
             );
-          }
-          final lines = [
-            '{"message":{"content":"Hello "},"done":false}\n',
-            '{"message":{"content":"Abhinav."},"done":true}\n',
-          ];
-          return http.StreamedResponse(
-            Stream.fromIterable(lines.map(utf8.encode)),
-            200,
-          );
-        }),
-      );
+          }),
+        );
 
-      final chunks = await client
-          .askStream(
-            question: 'Hi',
-            settings: const JarvisSettings(
-              provider: AiProvider.custom,
-              customEndpoint: 'http://127.0.0.1:11434/api/chat',
-              customModel: 'llama3.2:1b',
-            ),
-            apiKey: '',
-            isCancelled: () => false,
-          )
-          .toList();
+        final chunks = await client
+            .askStream(
+              question: 'Hi',
+              settings: const JarvisSettings(
+                provider: AiProvider.custom,
+                customEndpoint: 'http://127.0.0.1:11434/api/chat',
+                customModel: 'llama3.2:1b',
+              ),
+              apiKey: '',
+              isCancelled: () => false,
+            )
+            .toList();
 
-      expect(calls, 2);
-      expect(chunks.join(), 'Hello Abhinav.');
-      client.dispose();
-    });
+        expect(calls, 2);
+        expect(chunks.join(), 'Hello Abhinav.');
+        client.dispose();
+      },
+    );
 
     test('never throws when endpoint is completely unreachable', () async {
       final client = AiClient(
@@ -139,11 +137,64 @@ void main() {
       expect(chunks.join(), contains('It is '));
       client.dispose();
     });
+
+    test(
+      'allows consecutive Ollama requests with the same client factory',
+      () async {
+        var calls = 0;
+        final client = AiClient(
+          clientFactory: () => MockClient.streaming((
+            request,
+            bodyStream,
+          ) async {
+            calls++;
+            await bodyStream.drain<void>();
+            final line =
+                '{"message":{"content":"Answer '
+                '${calls.toString()}"},"done":true}\n';
+            return http.StreamedResponse(Stream.value(utf8.encode(line)), 200);
+          }),
+        );
+
+        final settings = const JarvisSettings(
+          provider: AiProvider.custom,
+          customEndpoint: 'http://127.0.0.1:11434/api/chat',
+          customModel: 'llama3.2:1b',
+        );
+
+        final first =
+            (await client
+                    .askStream(
+                      question: 'first',
+                      settings: settings,
+                      apiKey: '',
+                      isCancelled: () => false,
+                    )
+                    .toList())
+                .join();
+        final second =
+            (await client
+                    .askStream(
+                      question: 'second',
+                      settings: settings,
+                      apiKey: '',
+                      isCancelled: () => false,
+                    )
+                    .toList())
+                .join();
+
+        expect(first, 'Answer 1');
+        expect(second, 'Answer 2');
+        expect(calls, greaterThanOrEqualTo(2));
+        client.dispose();
+      },
+    );
   });
 
   group('Single Settings Page UI', () {
-    testWidgets('opens unified settings page with all sections on one page',
-        (tester) async {
+    testWidgets('opens unified settings page with all sections on one page', (
+      tester,
+    ) async {
       await tester.pumpWidget(const JarvisApp());
       await tester.pump(const Duration(milliseconds: 100));
 

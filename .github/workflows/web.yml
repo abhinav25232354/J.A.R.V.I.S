@@ -2,6 +2,7 @@ name: Build web app
 
 on:
   workflow_dispatch:
+  pull_request:
   push:
     paths:
       - 'lib/**'
@@ -18,13 +19,23 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: web-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.1'
+          channel: stable
           cache: true
       - run: flutter pub get
+      - name: Analyze
+        run: flutter analyze
+      - name: Run tests
+        run: flutter test
       - name: Generate app icons from Jarvis logo
         run: dart run flutter_launcher_icons
       - name: Build web release

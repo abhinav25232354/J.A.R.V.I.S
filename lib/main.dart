@@ -26,31 +26,31 @@ class _JarvisAppState extends State<JarvisApp> {
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        themeMode: _dark ? ThemeMode.dark : ThemeMode.light,
-        theme: ThemeData(
-          fontFamily: 'monospace',
-          colorScheme: const ColorScheme.light(
-            primary: Color(0xff52686b),
-            secondary: Color(0xff82989a),
-            surface: Color(0xfff7f8f7),
-          ),
-          useMaterial3: true,
-        ),
-        darkTheme: ThemeData(
-          fontFamily: 'monospace',
-          colorScheme: const ColorScheme.dark(
-            primary: Color(0xffa8c5c7),
-            secondary: Color(0xff6f9194),
-            surface: Color(0xff101314),
-          ),
-          useMaterial3: true,
-        ),
-        home: HomePage(
-          dark: _dark,
-          onTheme: (value) => setState(() => _dark = value),
-        ),
-      );
+    debugShowCheckedModeBanner: false,
+    themeMode: _dark ? ThemeMode.dark : ThemeMode.light,
+    theme: ThemeData(
+      fontFamily: 'monospace',
+      colorScheme: const ColorScheme.light(
+        primary: Color(0xff52686b),
+        secondary: Color(0xff82989a),
+        surface: Color(0xfff7f8f7),
+      ),
+      useMaterial3: true,
+    ),
+    darkTheme: ThemeData(
+      fontFamily: 'monospace',
+      colorScheme: const ColorScheme.dark(
+        primary: Color(0xffa8c5c7),
+        secondary: Color(0xff6f9194),
+        surface: Color(0xff101314),
+      ),
+      useMaterial3: true,
+    ),
+    home: HomePage(
+      dark: _dark,
+      onTheme: (value) => setState(() => _dark = value),
+    ),
+  );
 }
 
 class HomePage extends StatefulWidget {
@@ -73,11 +73,14 @@ class _HomePageState extends State<HomePage>
   final AudioPlayer _soundPlayer = AudioPlayer();
   final FlutterTts _deviceTts = FlutterTts();
 
-  late final SpeechPipeline _speechPipeline =
-      SpeechPipeline(player: _player, deviceTts: _deviceTts);
-  late final AnimationController _spin =
-      AnimationController(vsync: this, duration: const Duration(seconds: 12))
-        ..repeat();
+  late final SpeechPipeline _speechPipeline = SpeechPipeline(
+    player: _player,
+    deviceTts: _deviceTts,
+  );
+  late final AnimationController _spin = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 12),
+  )..repeat();
 
   JarvisSettings _settings = const JarvisSettings();
   String _reply = '';
@@ -169,9 +172,11 @@ class _HomePageState extends State<HomePage>
         notes.length * noteSamples + (notes.length - 1) * gapSamples;
     final bytes = ByteData(44 + sampleCount * 2);
     void writeAscii(int offset, String value) {
-      bytes.buffer
-          .asUint8List()
-          .setRange(offset, offset + value.length, value.codeUnits);
+      bytes.buffer.asUint8List().setRange(
+        offset,
+        offset + value.length,
+        value.codeUnits,
+      );
     }
 
     writeAscii(0, 'RIFF');
@@ -193,11 +198,14 @@ class _HomePageState extends State<HomePage>
       final frequency = notes[noteIndex];
       for (var i = 0; i < noteSamples; i++) {
         final progress = i / noteSamples;
-        final envelope =
-            math.min(1.0, math.min(i / 100, (noteSamples - i) / 180));
+        final envelope = math.min(
+          1.0,
+          math.min(i / 100, (noteSamples - i) / 180),
+        );
         final chirp = frequency * (1 + .12 * progress);
         final phase = 2 * math.pi * chirp * i / sampleRate;
-        final sample = (math.sin(phase) * .72 + math.sin(phase * 2) * .18) *
+        final sample =
+            (math.sin(phase) * .72 + math.sin(phase * 2) * .18) *
             envelope *
             .42;
         bytes.setInt16(
@@ -272,7 +280,8 @@ class _HomePageState extends State<HomePage>
     final elevenKey = await _store.readElevenLabsKey();
     final answerId = ++_answerId;
     final shouldSpeak =
-        settingsSnapshot.replyMode != ReplyMode.text && !settingsSnapshot.voiceMuted;
+        settingsSnapshot.replyMode != ReplyMode.text &&
+        !settingsSnapshot.voiceMuted;
 
     if (!mounted) return;
     setState(() {
@@ -287,12 +296,15 @@ class _HomePageState extends State<HomePage>
     var receivedFirstToken = false;
 
     try {
-      await for (final chunk in _aiClient.askStream(
-        question: question,
-        settings: settingsSnapshot,
-        apiKey: apiKey,
-        isCancelled: () => answerId != _answerId || !mounted,
-      )) {
+      await for (final chunk
+          in _aiClient
+              .askStream(
+                question: question,
+                settings: settingsSnapshot,
+                apiKey: apiKey,
+                isCancelled: () => answerId != _answerId || !mounted,
+              )
+              .timeout(const Duration(seconds: 90))) {
         if (answerId != _answerId || !mounted) return;
         if (chunk.isEmpty) continue;
 
@@ -338,7 +350,9 @@ class _HomePageState extends State<HomePage>
             elevenLabsKey: elevenKey,
           );
         }
-        await _speechPipeline.finishAndAwait();
+        await _speechPipeline.finishAndAwait().timeout(
+          const Duration(seconds: 45),
+        );
       }
     } catch (_) {
       // All streaming/speech errors are absorbed so Jarvis never fails.
@@ -433,7 +447,8 @@ class _HomePageState extends State<HomePage>
     _voicePauseTimer?.cancel();
     if (!mounted) return;
     final msg = error?.toString().toLowerCase() ?? '';
-    final isBenign = msg.contains('no_match') ||
+    final isBenign =
+        msg.contains('no_match') ||
         msg.contains('speech_timeout') ||
         msg.contains('busy') ||
         msg.contains('cancel');
@@ -513,8 +528,10 @@ class _HomePageState extends State<HomePage>
     if (_wakeListening) {
       if (!result.finalResult) return;
       _wakeRestartTimer?.cancel();
-      final wakeMatch =
-          RegExp(r'\bjarvis\b', caseSensitive: false).firstMatch(words);
+      final wakeMatch = RegExp(
+        r'\bjarvis\b',
+        caseSensitive: false,
+      ).firstMatch(words);
       _wakeListening = false;
       await _safeStopSpeech();
       if (!mounted) return;
@@ -664,7 +681,8 @@ class _HomePageState extends State<HomePage>
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final showReplyText = _reply.isNotEmpty &&
+    final showReplyText =
+        _reply.isNotEmpty &&
         (_settings.replyMode != ReplyMode.voice || _settings.voiceMuted);
 
     return Scaffold(
@@ -758,8 +776,9 @@ class _HomePageState extends State<HomePage>
                                 stops: [0, 1],
                               ).createShader(bounds),
                               child: Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                ),
                                 child: Align(
                                   alignment: Alignment.centerLeft,
                                   child: showReplyText
@@ -804,7 +823,8 @@ class _HomePageState extends State<HomePage>
                                   textInputAction: TextInputAction.send,
                                   onSubmitted: (_) => _send(),
                                   onTapOutside: (_) => FocusManager
-                                      .instance.primaryFocus
+                                      .instance
+                                      .primaryFocus
                                       ?.unfocus(),
                                   decoration: InputDecoration(
                                     hintText: 'Message...',
@@ -837,8 +857,9 @@ class _HomePageState extends State<HomePage>
                         mainAxisAlignment: MainAxisAlignment.end,
                         children: [
                           IconButton(
-                            tooltip:
-                                _showPrompt ? 'Hide prompt' : 'Show prompt',
+                            tooltip: _showPrompt
+                                ? 'Hide prompt'
+                                : 'Show prompt',
                             onPressed: () =>
                                 setState(() => _showPrompt = !_showPrompt),
                             icon: Icon(
@@ -858,8 +879,8 @@ class _HomePageState extends State<HomePage>
                             tooltip: _listening
                                 ? 'Stop listening'
                                 : _wakeListening
-                                    ? 'Wake word active · tap to speak'
-                                    : 'Voice command',
+                                ? 'Wake word active · tap to speak'
+                                : 'Voice command',
                             onPressed: _toggleMic,
                             icon: Icon(
                               _listening || _wakeListening

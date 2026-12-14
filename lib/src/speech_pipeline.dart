@@ -10,7 +10,8 @@ import 'package:flutter_tts/flutter_tts.dart';
 import 'package:http/http.dart' as http;
 
 import 'edge_voice_stub.dart'
-    if (dart.library.io) 'edge_voice_native.dart' as edge_voice;
+    if (dart.library.io) 'edge_voice_native.dart'
+    as edge_voice;
 import 'settings_store.dart';
 
 /// Splits streaming text tokens into natural short phrases so speech synthesis
@@ -114,11 +115,9 @@ class _SpeechItem {
 /// background while speaking current phrases in order, falling back cleanly
 /// to device TTS if network TTS is unavailable.
 class SpeechPipeline {
-  SpeechPipeline({
-    required AudioPlayer player,
-    required FlutterTts deviceTts,
-  })  : _player = player,
-        _deviceTts = deviceTts;
+  SpeechPipeline({required AudioPlayer player, required FlutterTts deviceTts})
+    : _player = player,
+      _deviceTts = deviceTts;
 
   final AudioPlayer _player;
   final FlutterTts _deviceTts;
@@ -126,7 +125,7 @@ class SpeechPipeline {
   final http.Client _ttsHttp = http.Client();
 
   int _generation = 0;
-  bool _workerRunning = false;
+  int? _workerGeneration;
   bool _streamEnded = false;
   Completer<void>? _idleCompleter;
   Completer<void>? _activePlayCompleter;
@@ -140,8 +139,25 @@ class SpeechPipeline {
     _generation++;
     _queue.clear();
     _streamEnded = false;
+    _workerGeneration = null;
     _idleCompleter?.complete();
     _idleCompleter = Completer<void>();
+    _activePlayCompleter?.complete();
+    _activePlayCompleter = null;
+    unawaited(_stopPlaybackNow());
+  }
+
+  Future<void> _stopPlaybackNow() async {
+    try {
+      await _player.stop();
+    } catch (_) {
+      // Playback may already be stopped by the platform.
+    }
+    try {
+      await _deviceTts.stop();
+    } catch (_) {
+      // Device TTS may already be stopped by the platform.
+    }
   }
 
   void submitPhrase(
@@ -163,14 +179,15 @@ class SpeechPipeline {
     }
 
     _queue.add(_SpeechItem(text: text, audioFuture: audioFuture));
-    if (!_workerRunning) {
+    if (_workerGeneration != gen) {
+      _workerGeneration = gen;
       _runWorker(gen, settings);
     }
   }
 
   Future<void> finishAndAwait() async {
     _streamEnded = true;
-    if (!_workerRunning && _queue.isEmpty) {
+    if (_workerGeneration != _generation && _queue.isEmpty) {
       _completeIdle();
       return;
     }
@@ -181,6 +198,7 @@ class SpeechPipeline {
     _generation++;
     _streamEnded = true;
     _queue.clear();
+    _workerGeneration = null;
     _activePlayCompleter?.complete();
     _activePlayCompleter = null;
     try {
@@ -216,7 +234,6 @@ class SpeechPipeline {
   }
 
   Future<void> _runWorker(int gen, JarvisSettings settings) async {
-    _workerRunning = true;
     try {
       while (gen == _generation && _queue.isNotEmpty) {
         final item = _queue.removeFirst();
@@ -238,11 +255,14 @@ class SpeechPipeline {
         }
       }
     } finally {
-      _workerRunning = false;
-      if (gen == _generation && _streamEnded && _queue.isEmpty) {
-        _completeIdle();
-      } else if (gen == _generation && _queue.isNotEmpty) {
-        _runWorker(gen, settings);
+      if (_workerGeneration == gen) {
+        _workerGeneration = null;
+        if (gen == _generation && _streamEnded && _queue.isEmpty) {
+          _completeIdle();
+        } else if (gen == _generation && _queue.isNotEmpty) {
+          _workerGeneration = gen;
+          _runWorker(gen, settings);
+        }
       }
     }
   }
@@ -266,11 +286,9 @@ class SpeechPipeline {
         final response = await _ttsHttp
             .post(
               Uri.parse(
-                  'https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM'),
-              headers: {
-                'xi-api-key': key,
-                'Content-Type': 'application/json',
-              },
+                'https://api.elevenlabs.io/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM',
+              ),
+              headers: {'xi-api-key': key, 'Content-Type': 'application/json'},
               body: jsonEncode({'model_id': modelId, 'text': text}),
             )
             .timeout(const Duration(seconds: 12));
