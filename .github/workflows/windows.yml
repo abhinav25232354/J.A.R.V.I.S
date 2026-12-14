@@ -24,10 +24,11 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: false
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: '3.50.1'
           cache: true
       - name: Enable Windows Developer Mode for Flutter plugin symlinks
         shell: pwsh

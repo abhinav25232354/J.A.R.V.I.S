@@ -24,10 +24,11 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: false
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: '3.50.1'
           cache: true
       - name: Add microphone permission descriptions
         run: |
@@ -51,17 +52,7 @@ jobs:
       - name: Build unsigned iOS app
         shell: bash
         run: |
-          set +e
-          flutter build ios --release --no-codesign 2>&1 | tee "$RUNNER_TEMP/flutter-ios-build.log"
-          build_status=${PIPESTATUS[0]}
-          set -e
-
-          if [ "$build_status" -ne 0 ]; then
-            if ! grep -q "Building a deployable iOS app requires a selected Development Team" "$RUNNER_TEMP/flutter-ios-build.log"; then
-              exit "$build_status"
-            fi
-          fi
-
+          flutter build ios --release --no-codesign
           app="build/ios/iphoneos/Runner.app"
           if [ ! -x "$app/Runner" ] || [ ! -f "$app/Info.plist" ]; then
             echo "Unsigned iOS app bundle is missing or incomplete at $app." >&2

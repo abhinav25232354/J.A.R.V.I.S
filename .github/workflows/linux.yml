@@ -24,6 +24,8 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v5
+        with:
+          submodules: false
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -41,7 +43,6 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: '3.50.1'
           cache: true
       - run: flutter pub get
       - name: Analyze
