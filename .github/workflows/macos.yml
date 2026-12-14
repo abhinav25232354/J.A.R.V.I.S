@@ -35,6 +35,8 @@ jobs:
       - name: Analyze
         run: flutter analyze
       - run: flutter test
+      - name: Run second-request regression
+        run: flutter test test/jarvis_test.dart --plain-name "allows consecutive Ollama requests with the same client factory"
       - name: Generate app icons from Jarvis logo
         run: dart run flutter_launcher_icons
       - name: Build macOS release

@@ -94,6 +94,7 @@ class _HomePageState extends State<HomePage>
   Timer? _statusTimer;
   Timer? _voicePauseTimer;
   Timer? _wakeRestartTimer;
+  Timer? _requestWatchdog;
 
   bool get _isAppActive {
     final state = WidgetsBinding.instance.lifecycleState;
@@ -292,6 +293,12 @@ class _HomePageState extends State<HomePage>
     unawaited(_playUiSound(UiSound.sent));
 
     _speechPipeline.beginSession();
+    _requestWatchdog?.cancel();
+    _requestWatchdog = Timer(const Duration(seconds: 105), () {
+      if (answerId == _answerId && mounted) {
+        unawaited(_interruptAnswer());
+      }
+    });
     final chunker = PhraseChunker();
     var receivedFirstToken = false;
 
@@ -355,8 +362,16 @@ class _HomePageState extends State<HomePage>
         );
       }
     } catch (_) {
-      // All streaming/speech errors are absorbed so Jarvis never fails.
+      // Release the active transport and playback queue so a timed-out request
+      // cannot block every request that follows it.
+      _aiClient.cancelActive();
+      await _speechPipeline.stop().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
     } finally {
+      _requestWatchdog?.cancel();
+      _requestWatchdog = null;
       if (answerId == _answerId && mounted) {
         setState(() {
           _busy = false;
@@ -370,8 +385,13 @@ class _HomePageState extends State<HomePage>
   Future<void> _interruptAnswer() async {
     ++_answerId;
     _statusTimer?.cancel();
+    _requestWatchdog?.cancel();
+    _requestWatchdog = null;
     _aiClient.cancelActive();
-    await _speechPipeline.stop();
+    await _speechPipeline.stop().timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
     if (!mounted) return;
     setState(() {
       _busy = false;
@@ -664,6 +684,7 @@ class _HomePageState extends State<HomePage>
     _statusTimer?.cancel();
     _voicePauseTimer?.cancel();
     _wakeRestartTimer?.cancel();
+    _requestWatchdog?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _prompt.dispose();
     _speechPipeline.dispose();

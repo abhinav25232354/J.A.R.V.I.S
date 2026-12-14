@@ -49,6 +49,8 @@ jobs:
       - name: Analyze
         run: flutter analyze
       - run: flutter test
+      - name: Run second-request regression
+        run: flutter test test/jarvis_test.dart --plain-name "allows consecutive Ollama requests with the same client factory"
       - name: Build Linux release
         run: flutter build linux --release
       - name: Package Linux app
