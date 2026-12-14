@@ -1,0 +1,43 @@
+name: Build macOS app
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'lib/**'
+      - 'assets/**'
+      - 'macos/**'
+      - 'test/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/macos.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          cache: true
+      - run: flutter pub get
+      - run: flutter test
+      - name: Generate app icons from Jarvis logo
+        run: dart run flutter_launcher_icons
+      - name: Build macOS release
+        run: flutter build macos --release
+      - name: Package macOS app
+        run: |
+          app="build/macos/Build/Products/Release/jarvis.app"
+          if [ ! -d "$app" ]; then
+            echo "macOS release app bundle was not found at $app" >&2
+            exit 1
+          fi
+          rm -f Jarvis-macOS.zip
+          ditto -c -k --sequesterRsrc --keepParent "$app" Jarvis-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-macOS
+          path: Jarvis-macOS.zip
+          if-no-files-found: error

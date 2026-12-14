@@ -7,10 +7,7 @@ on:
       - 'lib/**'
       - 'assets/**'
       - 'windows/**'
-      - 'android/**'
-      - 'ios/**'
-      - 'macos/**'
-      - 'web/**'
+      - 'test/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.github/workflows/windows.yml'
@@ -24,6 +21,7 @@ jobs:
         with:
           flutter-version: '3.50.1'
           cache: true
+      - uses: nuget/setup-nuget@v2
       - name: Enable Windows Developer Mode for Flutter plugin symlinks
         shell: pwsh
         run: |
@@ -31,6 +29,7 @@ jobs:
           New-Item -Path $path -Force | Out-Null
           New-ItemProperty -Path $path -Name AllowDevelopmentWithoutDevLicense -PropertyType DWord -Value 1 -Force | Out-Null
       - run: flutter pub get
+      - run: flutter test
       - name: Generate app icons from Jarvis logo
         run: dart run flutter_launcher_icons
       - name: Build Windows release

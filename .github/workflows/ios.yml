@@ -6,10 +6,8 @@ on:
     paths:
       - 'lib/**'
       - 'assets/**'
-      - 'android/**'
       - 'ios/**'
-      - 'macos/**'
-      - 'web/**'
+      - 'test/**'
       - 'pubspec.yaml'
       - 'pubspec.lock'
       - '.github/workflows/ios.yml'
@@ -37,6 +35,7 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :NSSpeechRecognitionUsageDescription string Jarvis converts voice prompts to text." "$plist"
           fi
       - run: flutter pub get
+      - run: flutter test
       - name: Generate app icons from Jarvis logo
         run: dart run flutter_launcher_icons
       - name: Build unsigned iOS app
@@ -47,26 +46,25 @@ jobs:
           build_status=${PIPESTATUS[0]}
           set -e
 
-          if [ "$build_status" -eq 0 ]; then
-            exit 0
-          fi
-
-          if ! grep -q "Building a deployable iOS app requires a selected Development Team" "$RUNNER_TEMP/flutter-ios-build.log"; then
-            exit "$build_status"
+          if [ "$build_status" -ne 0 ]; then
+            if ! grep -q "Building a deployable iOS app requires a selected Development Team" "$RUNNER_TEMP/flutter-ios-build.log"; then
+              exit "$build_status"
+            fi
           fi
 
           app="build/ios/iphoneos/Runner.app"
           if [ ! -x "$app/Runner" ] || [ ! -f "$app/Info.plist" ]; then
-            echo "Flutter reported its signing check, but the unsigned app bundle is incomplete." >&2
-            exit "$build_status"
+            echo "Unsigned iOS app bundle is missing or incomplete at $app." >&2
+            exit 1
           fi
 
-          echo "The unsigned app compiled successfully; ignoring Flutter's post-build signing check."
+          echo "Unsigned iOS app bundle verified at $app."
       - name: Package unsigned IPA
         run: |
+          rm -rf Payload Jarvis-unsigned.ipa
           mkdir -p Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/Jarvis.app
-          /usr/bin/zip -r Jarvis-unsigned.ipa Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
+          /usr/bin/zip -qry Jarvis-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
           name: Jarvis-unsigned-ipa
